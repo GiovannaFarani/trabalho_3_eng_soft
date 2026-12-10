@@ -326,10 +326,13 @@
 		</div>
 
 		{#if canAccessCapture(authSession.orgRole)}
-			<Button type="button" class="shrink-0">
+			<a
+				href={resolve('/(workspace)/capture')}
+				class="inline-flex h-11.5 shrink-0 items-center justify-center gap-2.25 rounded-lg bg-veridt-blue px-4.5 text-[13px] font-semibold text-white transition-colors hover:bg-veridt-blue/90"
+			>
 				<Plus class="size-4" />
 				Novo Registro
-			</Button>
+			</a>
 		{/if}
 	</div>
 

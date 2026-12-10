@@ -65,7 +65,7 @@
 			id: 'capture',
 			label: 'Novo Registro',
 			icon: ScanLine,
-			href: null
+			href: resolve('/(workspace)/capture')
 		},
 		{
 			id: 'records',

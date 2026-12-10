@@ -1,4 +1,12 @@
-import { authSession, type AuthenticatedUser, type UserRole } from '../auth/session.svelte.ts';
+import {
+	authSession,
+	normalizeOrgRole,
+	normalizeTenantMode,
+	type AuthenticatedUser,
+	type OrgRole,
+	type TenantMode,
+	type UserRole
+} from '../auth/session.svelte.ts';
 import {
 	createHttpClient,
 	type ApiResponse,
@@ -23,6 +31,11 @@ export interface BackendUserDto {
 	tipo_perfil?: UserRole;
 	oab?: string | null;
 	numero_oab?: string | null;
+	org_id?: string | null;
+	org_name?: string | null;
+	org_role?: OrgRole | string | null;
+	tenant_mode?: TenantMode | string | null;
+	credit_balance?: number | null;
 }
 
 export interface LoginResponseDto {
@@ -140,13 +153,35 @@ export function normalizeBackendUser(
 	const role = dto.role ?? dto.tipo_perfil;
 	if (!id || !role) return null;
 
-	return {
+	const user: AuthenticatedUser = {
 		id: String(id),
 		nome: (dto.nome ?? dto.nome_completo ?? null)?.trim() || null,
 		email: dto.email?.trim() || null,
 		role,
 		oab: (dto.oab ?? dto.numero_oab ?? null)?.trim() || null
 	};
+
+	if (typeof dto.org_id === 'string' && dto.org_id.trim()) {
+		user.org_id = dto.org_id.trim();
+	}
+	if (typeof dto.org_name === 'string' && dto.org_name.trim()) {
+		user.org_name = dto.org_name.trim();
+	}
+	if (dto.org_role !== undefined && dto.org_role !== null) {
+		user.org_role = normalizeOrgRole(dto.org_role);
+	}
+	if (dto.tenant_mode !== undefined && dto.tenant_mode !== null) {
+		user.tenant_mode = normalizeTenantMode(dto.tenant_mode);
+	}
+	if (
+		typeof dto.credit_balance === 'number' &&
+		Number.isFinite(dto.credit_balance) &&
+		dto.credit_balance >= 0
+	) {
+		user.credit_balance = Math.floor(dto.credit_balance);
+	}
+
+	return user;
 }
 
 export function createAuthLoginClient(httpClient: HttpPostClient): AuthLoginClient {

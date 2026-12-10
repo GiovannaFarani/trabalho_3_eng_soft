@@ -32,6 +32,8 @@
 		isValidCpfOrCnpjLength,
 		Label,
 		TextInput,
+		toSafeHttpUrl,
+		toSafeRasterDataUri,
 		type CreditPackage,
 		type PaymentMethod,
 		type PaymentOrder
@@ -98,6 +100,9 @@
 	const selectedStateLabel = $derived(
 		BRAZILIAN_STATES.find((item) => item.code === stateCode)?.label ?? 'Selecione o estado'
 	);
+
+	const safeQrCodeSrc = $derived(toSafeRasterDataUri(activeOrder?.pixQrCodeBase64));
+	const safeMercadoPagoUrl = $derived(toSafeHttpUrl(activeOrder?.mercadoPagoUrl));
 
 	$effect(() => {
 		if (
@@ -556,11 +561,9 @@
 				{#if paymentMethod === 'VERIDT_PIX'}
 					<div class="flex flex-1 flex-col gap-6 sm:flex-row sm:items-start">
 						<div class="flex w-49 shrink-0 flex-col items-center gap-2">
-							{#if activeOrder?.pixQrCodeBase64}
+							{#if safeQrCodeSrc}
 								<img
-									src={activeOrder.pixQrCodeBase64.startsWith('data:')
-										? activeOrder.pixQrCodeBase64
-										: `data:image/png;base64,${activeOrder.pixQrCodeBase64}`}
+									src={safeQrCodeSrc}
 									alt="QR Code PIX para pagamento"
 									class="size-45 rounded-lg border border-card-border bg-white object-contain p-2"
 								/>
@@ -622,7 +625,7 @@
 								</div>
 
 								<div class="flex flex-row flex-wrap items-center gap-3">
-									{#if activeOrder.status === 'PAID'}
+									{#if activeOrder?.status === 'PAID'}
 										<span
 											class="inline-flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-status-success"
 										>
@@ -673,13 +676,13 @@
 							</strong>.
 						</p>
 
-						{#if activeOrder?.mercadoPagoUrl}
+						{#if safeMercadoPagoUrl}
 							<div class="flex flex-row flex-wrap items-center gap-3">
 								<Button
 									type="button"
 									onclick={() => {
-										if (activeOrder?.mercadoPagoUrl && typeof window !== 'undefined') {
-											window.open(activeOrder.mercadoPagoUrl, '_blank', 'noopener,noreferrer');
+										if (safeMercadoPagoUrl && typeof window !== 'undefined') {
+											window.open(safeMercadoPagoUrl, '_blank', 'noopener,noreferrer');
 										}
 									}}
 								>
@@ -696,7 +699,7 @@
 									Atualizar status
 								</Button>
 							</div>
-							{#if activeOrder.status === 'PAID'}
+							{#if activeOrder?.status === 'PAID'}
 								<span
 									class="inline-flex w-fit items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-status-success"
 								>

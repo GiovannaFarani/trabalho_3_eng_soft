@@ -188,3 +188,8 @@ export {
 	type UserRole,
 	type WalletBalanceWriter
 } from './auth/session.svelte.ts';
+export {
+	sanitizeDownloadFilename,
+	toSafeHttpUrl,
+	toSafeRasterDataUri
+} from './security/urlSanitizer.ts';

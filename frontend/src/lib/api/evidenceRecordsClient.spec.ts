@@ -83,7 +83,8 @@ describe('HttpGetClient & RecordsReaderClient (ISP)', () => {
 				endTime: '09:35:24',
 				detailsSummary: '1 vídeo • 4 imagens',
 				detailsMeta: '00:03:14 • 48.5 MB',
-				status: 'CONCLUIDO'
+				status: 'CONCLUIDO',
+				createdByName: null
 			},
 			{
 				id: 'VRD-2026-0101',
@@ -95,7 +96,8 @@ describe('HttpGetClient & RecordsReaderClient (ISP)', () => {
 				endTime: null,
 				detailsSummary: 'URL indisponível',
 				detailsMeta: '1 crédito devolvido',
-				status: 'FALHA - Crédito Estornado'
+				status: 'FALHA - Crédito Estornado',
+				createdByName: null
 			}
 		]);
 	});

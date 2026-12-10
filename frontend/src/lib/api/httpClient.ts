@@ -19,6 +19,12 @@ export interface ApiResponse<T> {
 	correlationId: string;
 }
 
+export interface BlobPayload {
+	blob: Blob;
+	filename: string | null;
+	contentType: string;
+}
+
 /**
  * Interface Segregation Principle (ISP):
  * Segregated read-only HTTP transport contract for clients that only perform GET requests.
@@ -39,7 +45,36 @@ export interface HttpPostClient {
 	): Promise<ApiResponse<TResponse>>;
 }
 
-export interface HttpClient extends HttpGetClient, HttpPostClient {}
+/**
+ * Interface Segregation Principle (ISP):
+ * Segregated partial-update HTTP transport contract for clients that perform PATCH requests.
+ */
+export interface HttpPatchClient {
+	patch<TResponse, TBody = unknown>(
+		path: string,
+		body: TBody,
+		options?: RequestOptions
+	): Promise<ApiResponse<TResponse>>;
+}
+
+/**
+ * Interface Segregation Principle (ISP):
+ * Segregated removal HTTP transport contract for clients that perform DELETE requests.
+ */
+export interface HttpDeleteClient {
+	delete<TResponse = void>(path: string, options?: RequestOptions): Promise<ApiResponse<TResponse>>;
+}
+
+/**
+ * Interface Segregation Principle (ISP):
+ * Segregated binary download HTTP transport contract (e.g., PDF reports and ZIP packages).
+ */
+export interface HttpBlobClient {
+	getBlob(path: string, options?: RequestOptions): Promise<ApiResponse<BlobPayload>>;
+}
+
+export interface HttpClient
+	extends HttpGetClient, HttpPostClient, HttpPatchClient, HttpDeleteClient, HttpBlobClient {}
 
 export class ApiError extends Error {
 	readonly status: number;
@@ -79,24 +114,39 @@ function extractErrorMessage(payload: unknown, fallbackStatus: number): string {
 	return `Erro na requisição (HTTP ${fallbackStatus}).`;
 }
 
+function extractFilenameFromDisposition(header: string | null): string | null {
+	if (!header) return null;
+	const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(header);
+	if (utf8Match?.[1]) {
+		try {
+			return decodeURIComponent(utf8Match[1].trim());
+		} catch {
+			return utf8Match[1].trim();
+		}
+	}
+	const basicMatch = /filename="?([^";]+)"?/i.exec(header);
+	return basicMatch?.[1]?.trim() ?? null;
+}
+
 export function createHttpClient(config: HttpClientConfig = {}): HttpClient {
 	const baseUrl = (config.baseUrl ?? '').replace(/\/+$/, '');
 	const generateCorrelationId = config.generateCorrelationId ?? defaultCorrelationId;
 	const fetchFn = config.fetchFn ?? fetch;
 
-	async function request<TResponse>(
-		method: 'GET' | 'POST',
-		path: string,
-		options: RequestOptions = {},
-		body?: unknown
-	): Promise<ApiResponse<TResponse>> {
+	function buildHeaders(
+		options: RequestOptions,
+		hasBody: boolean
+	): {
+		headers: Record<string, string>;
+		correlationId: string;
+	} {
 		const correlationId = options.correlationId ?? generateCorrelationId();
 		const headers: Record<string, string> = {
 			[CORRELATION_ID_HEADER]: correlationId,
 			...options.headers
 		};
 
-		if (body !== undefined) {
+		if (hasBody) {
 			headers['Content-Type'] = headers['Content-Type'] ?? 'application/json';
 		}
 
@@ -105,6 +155,37 @@ export function createHttpClient(config: HttpClientConfig = {}): HttpClient {
 			headers.Authorization = `Bearer ${token}`;
 		}
 
+		return { headers, correlationId };
+	}
+
+	async function handleErrorResponse(
+		response: Response,
+		responseCorrelationId: string
+	): Promise<never> {
+		let payload: unknown = null;
+		const contentType = response.headers.get('content-type') ?? '';
+		if (contentType.includes('application/json')) {
+			payload = await response.json();
+		}
+
+		const apiError = new ApiError(
+			extractErrorMessage(payload, response.status),
+			response.status,
+			responseCorrelationId
+		);
+		if (response.status === 401) {
+			config.onUnauthorized?.(apiError);
+		}
+		throw apiError;
+	}
+
+	async function request<TResponse>(
+		method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+		path: string,
+		options: RequestOptions = {},
+		body?: unknown
+	): Promise<ApiResponse<TResponse>> {
+		const { headers, correlationId } = buildHeaders(options, body !== undefined);
 		const url = `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
 		const response = await fetchFn(url, {
 			method,
@@ -115,22 +196,14 @@ export function createHttpClient(config: HttpClientConfig = {}): HttpClient {
 
 		const responseCorrelationId = response.headers.get(CORRELATION_ID_HEADER) ?? correlationId;
 
+		if (!response.ok) {
+			return handleErrorResponse(response, responseCorrelationId);
+		}
+
 		let payload: unknown = null;
 		const contentType = response.headers.get('content-type') ?? '';
 		if (contentType.includes('application/json')) {
 			payload = await response.json();
-		}
-
-		if (!response.ok) {
-			const apiError = new ApiError(
-				extractErrorMessage(payload, response.status),
-				response.status,
-				responseCorrelationId
-			);
-			if (response.status === 401) {
-				config.onUnauthorized?.(apiError);
-			}
-			throw apiError;
 		}
 
 		return {
@@ -149,6 +222,44 @@ export function createHttpClient(config: HttpClientConfig = {}): HttpClient {
 			options: RequestOptions = {}
 		): Promise<ApiResponse<TResponse>> {
 			return request<TResponse>('POST', path, options, body);
+		},
+		patch<TResponse, TBody = unknown>(
+			path: string,
+			body: TBody,
+			options: RequestOptions = {}
+		): Promise<ApiResponse<TResponse>> {
+			return request<TResponse>('PATCH', path, options, body);
+		},
+		delete<TResponse = void>(
+			path: string,
+			options: RequestOptions = {}
+		): Promise<ApiResponse<TResponse>> {
+			return request<TResponse>('DELETE', path, options);
+		},
+		async getBlob(path: string, options: RequestOptions = {}): Promise<ApiResponse<BlobPayload>> {
+			const { headers, correlationId } = buildHeaders(options, false);
+			const url = `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
+			const response = await fetchFn(url, {
+				method: 'GET',
+				headers,
+				signal: options.signal
+			});
+
+			const responseCorrelationId = response.headers.get(CORRELATION_ID_HEADER) ?? correlationId;
+
+			if (!response.ok) {
+				return handleErrorResponse(response, responseCorrelationId);
+			}
+
+			const blob = await response.blob();
+			const contentType =
+				response.headers.get('content-type') ?? blob.type ?? 'application/octet-stream';
+			const filename = extractFilenameFromDisposition(response.headers.get('content-disposition'));
+
+			return {
+				data: { blob, filename, contentType },
+				correlationId: responseCorrelationId
+			};
 		}
 	};
 }

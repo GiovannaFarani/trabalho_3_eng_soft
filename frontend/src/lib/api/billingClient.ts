@@ -1,0 +1,245 @@
+import { authSession } from '../auth/session.svelte.ts';
+import {
+	createHttpClient,
+	type ApiResponse,
+	type HttpGetClient,
+	type HttpPostClient,
+	type RequestOptions
+} from './httpClient.ts';
+
+export type PaymentMethod = 'VERIDT_PIX' | 'MERCADO_PAGO';
+
+export type PaymentOrderStatus = 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED' | (string & {});
+
+export interface CreditPackageDto {
+	id: string;
+	nome: string;
+	quantidade_creditos: number;
+	valor_por_credito: number;
+	valor_total?: number;
+	descricao_beneficios: string;
+}
+
+export interface CreditPackage {
+	id: string;
+	name: string;
+	credits: number;
+	pricePerCredit: number;
+	totalPrice: number;
+	description: string;
+}
+
+export interface BillingAddressRequest {
+	nome_completo: string;
+	email: string;
+	telefone: string;
+	cpf: string;
+	cep: string;
+	endereco: string;
+	numero: string;
+	complemento: string;
+	bairro: string;
+	cidade: string;
+	estado: string;
+}
+
+export interface CreatePaymentOrderRequest extends BillingAddressRequest {
+	package_id: string;
+	payment_method: PaymentMethod;
+}
+
+export interface PaymentOrderDto {
+	order_id?: string;
+	id?: string;
+	status: PaymentOrderStatus;
+	payment_method: PaymentMethod;
+	amount_brl?: number;
+	credits?: number;
+	pix_copy_paste?: string | null;
+	pix_qr_code_base64?: string | null;
+	mercado_pago_url?: string | null;
+	expires_at?: string | null;
+	credit_balance?: number | null;
+}
+
+export interface PaymentOrder {
+	orderId: string;
+	status: PaymentOrderStatus;
+	paymentMethod: PaymentMethod;
+	amountBrl: number;
+	credits: number;
+	pixCopyPaste: string | null;
+	pixQrCodeBase64: string | null;
+	mercadoPagoUrl: string | null;
+	expiresAt: string | null;
+	creditBalance: number | null;
+}
+
+/**
+ * Interface Segregation Principle (ISP):
+ * Narrow read-only contract for listing credit packages (`GET /api/billing/packages`, REQ 05 / D2).
+ */
+export interface BillingPackagesClient {
+	listPackages(options?: RequestOptions): Promise<ApiResponse<CreditPackage[]>>;
+}
+
+/**
+ * Interface Segregation Principle (ISP):
+ * Narrow contract for creating and polling credit payment orders (`POST /api/billing/orders`, REQ 05/06).
+ */
+export interface BillingOrdersClient {
+	createOrder(
+		payload: CreatePaymentOrderRequest,
+		options?: RequestOptions
+	): Promise<ApiResponse<PaymentOrder>>;
+	getOrderStatus(orderId: string, options?: RequestOptions): Promise<ApiResponse<PaymentOrder>>;
+}
+
+export const BRAZILIAN_STATES = [
+	{ code: 'AC', label: 'AC — Acre' },
+	{ code: 'AL', label: 'AL — Alagoas' },
+	{ code: 'AP', label: 'AP — Amapá' },
+	{ code: 'AM', label: 'AM — Amazonas' },
+	{ code: 'BA', label: 'BA — Bahia' },
+	{ code: 'CE', label: 'CE — Ceará' },
+	{ code: 'DF', label: 'DF — Distrito Federal' },
+	{ code: 'ES', label: 'ES — Espírito Santo' },
+	{ code: 'GO', label: 'GO — Goiás' },
+	{ code: 'MA', label: 'MA — Maranhão' },
+	{ code: 'MT', label: 'MT — Mato Grosso' },
+	{ code: 'MS', label: 'MS — Mato Grosso do Sul' },
+	{ code: 'MG', label: 'MG — Minas Gerais' },
+	{ code: 'PA', label: 'PA — Pará' },
+	{ code: 'PB', label: 'PB — Paraíba' },
+	{ code: 'PR', label: 'PR — Paraná' },
+	{ code: 'PE', label: 'PE — Pernambuco' },
+	{ code: 'PI', label: 'PI — Piauí' },
+	{ code: 'RJ', label: 'RJ — Rio de Janeiro' },
+	{ code: 'RN', label: 'RN — Rio Grande do Norte' },
+	{ code: 'RS', label: 'RS — Rio Grande do Sul' },
+	{ code: 'RO', label: 'RO — Rondônia' },
+	{ code: 'RR', label: 'RR — Roraima' },
+	{ code: 'SC', label: 'SC — Santa Catarina' },
+	{ code: 'SP', label: 'SP — São Paulo' },
+	{ code: 'SE', label: 'SE — Sergipe' },
+	{ code: 'TO', label: 'TO — Tocantins' }
+] as const;
+
+const brlFormatter = new Intl.NumberFormat('pt-BR', {
+	style: 'currency',
+	currency: 'BRL'
+});
+
+export function formatCurrencyBrl(value: number): string {
+	return brlFormatter.format(Number.isFinite(value) ? value : 0);
+}
+
+export function formatCep(value: string): string {
+	const digits = value.replace(/\D/g, '').slice(0, 8);
+	if (digits.length <= 5) return digits;
+	return `${digits.slice(0, 5)}-${digits.slice(5)}`;
+}
+
+export function formatPhone(value: string): string {
+	const digits = value.replace(/\D/g, '').slice(0, 11);
+	if (digits.length <= 2) return digits;
+	if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+	if (digits.length <= 10) {
+		return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+	}
+	return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+export function mapCreditPackageDto(dto: CreditPackageDto): CreditPackage {
+	const credits = Number.isFinite(dto.quantidade_creditos) ? dto.quantidade_creditos : 0;
+	const pricePerCredit = Number.isFinite(dto.valor_por_credito) ? dto.valor_por_credito : 0;
+	const totalPrice =
+		typeof dto.valor_total === 'number' && Number.isFinite(dto.valor_total)
+			? dto.valor_total
+			: Number((credits * pricePerCredit).toFixed(2));
+
+	return {
+		id: String(dto.id),
+		name: dto.nome,
+		credits,
+		pricePerCredit,
+		totalPrice,
+		description: dto.descricao_beneficios
+	};
+}
+
+export function mapPaymentOrderDto(dto: PaymentOrderDto): PaymentOrder {
+	return {
+		orderId: String(dto.order_id ?? dto.id ?? ''),
+		status: dto.status,
+		paymentMethod: dto.payment_method,
+		amountBrl: typeof dto.amount_brl === 'number' ? dto.amount_brl : 0,
+		credits: typeof dto.credits === 'number' ? dto.credits : 0,
+		pixCopyPaste: dto.pix_copy_paste ?? null,
+		pixQrCodeBase64: dto.pix_qr_code_base64 ?? null,
+		mercadoPagoUrl: dto.mercado_pago_url ?? null,
+		expiresAt: dto.expires_at ?? null,
+		creditBalance:
+			typeof dto.credit_balance === 'number' && Number.isFinite(dto.credit_balance)
+				? Math.max(0, Math.floor(dto.credit_balance))
+				: null
+	};
+}
+
+export function createBillingPackagesClient(httpClient: HttpGetClient): BillingPackagesClient {
+	return {
+		async listPackages(options) {
+			const response = await httpClient.get<CreditPackageDto[]>('/api/billing/packages', options);
+			const items = Array.isArray(response.data) ? response.data : [];
+			return {
+				data: items.map(mapCreditPackageDto),
+				correlationId: response.correlationId
+			};
+		}
+	};
+}
+
+export function createBillingOrdersClient(
+	httpClient: HttpGetClient & HttpPostClient
+): BillingOrdersClient {
+	return {
+		async createOrder(payload, options) {
+			const response = await httpClient.post<PaymentOrderDto, CreatePaymentOrderRequest>(
+				'/api/billing/orders',
+				payload,
+				options
+			);
+			return {
+				data: mapPaymentOrderDto(response.data),
+				correlationId: response.correlationId
+			};
+		},
+		async getOrderStatus(orderId, options) {
+			const encodedId = encodeURIComponent(orderId);
+			const response = await httpClient.get<PaymentOrderDto>(
+				`/api/billing/orders/${encodedId}`,
+				options
+			);
+			return {
+				data: mapPaymentOrderDto(response.data),
+				correlationId: response.correlationId
+			};
+		}
+	};
+}
+
+const coreServiceBaseUrl =
+	(import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
+		?.VITE_CORE_SERVICE_URL ?? '';
+
+export const billingHttpClient = createHttpClient({
+	baseUrl: coreServiceBaseUrl,
+	getAuthToken: () => authSession.getAuthToken(),
+	onUnauthorized: () => authSession.clearSession()
+});
+
+export const billingPackagesClient: BillingPackagesClient =
+	createBillingPackagesClient(billingHttpClient);
+
+export const billingOrdersClient: BillingOrdersClient =
+	createBillingOrdersClient(billingHttpClient);

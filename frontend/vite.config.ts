@@ -11,8 +11,20 @@ export default defineConfig({
 				target: 'http://localhost:3001',
 				changeOrigin: true
 			},
+			'/api/organizations': {
+				target: 'http://localhost:3001',
+				changeOrigin: true
+			},
+			'/api/billing': {
+				target: 'http://localhost:3001',
+				changeOrigin: true
+			},
 			'/api/records': {
 				target: 'http://localhost:3002',
+				changeOrigin: true
+			},
+			'/api/captures': {
+				target: 'http://localhost:3003',
 				changeOrigin: true
 			}
 		}
@@ -23,8 +35,20 @@ export default defineConfig({
 				target: 'http://localhost:3001',
 				changeOrigin: true
 			},
+			'/api/organizations': {
+				target: 'http://localhost:3001',
+				changeOrigin: true
+			},
+			'/api/billing': {
+				target: 'http://localhost:3001',
+				changeOrigin: true
+			},
 			'/api/records': {
 				target: 'http://localhost:3002',
+				changeOrigin: true
+			},
+			'/api/captures': {
+				target: 'http://localhost:3003',
 				changeOrigin: true
 			}
 		}

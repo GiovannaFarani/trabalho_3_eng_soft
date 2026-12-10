@@ -77,7 +77,7 @@
 			id: 'billing',
 			label: 'Comprar Créditos',
 			icon: Wallet,
-			href: null
+			href: resolve('/(workspace)/billing')
 		},
 		{
 			id: 'organization',

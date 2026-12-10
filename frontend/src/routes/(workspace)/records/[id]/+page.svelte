@@ -25,6 +25,7 @@
 		Button,
 		recordDetailsClient,
 		recordExportClient,
+		toSafeHttpUrl,
 		type EvidenceRecordDetail
 	} from '#lib';
 
@@ -53,6 +54,7 @@
 	});
 
 	const preservedFilesCount = $derived(record ? record.images.length + (record.video ? 1 : 0) : 0);
+	const safeVideoUrl = $derived(toSafeHttpUrl(record?.video?.previewUrl));
 
 	async function loadDetails(id: string) {
 		if (!id) return;
@@ -456,6 +458,7 @@
 			{#if record.images.length > 0}
 				<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
 					{#each record.images as image (image.id)}
+						{@const safeImageUrl = toSafeHttpUrl(image.previewUrl)}
 						<article
 							class="flex flex-col overflow-hidden rounded-xl border border-card-border bg-white"
 						>
@@ -467,12 +470,8 @@
 							</div>
 
 							<div class="flex h-51 items-center justify-center bg-surface-subtle/50">
-								{#if image.previewUrl}
-									<img
-										src={image.previewUrl}
-										alt={image.filename}
-										class="h-full w-full object-cover"
-									/>
+								{#if safeImageUrl}
+									<img src={safeImageUrl} alt={image.filename} class="h-full w-full object-cover" />
 								{:else}
 									<span class="px-4 text-center text-[11px] text-on-white-tertiary">
 										Prévia temporária indisponível
@@ -516,10 +515,9 @@
 					</div>
 
 					<div class="flex min-h-72 flex-1 items-center justify-center bg-black/40">
-						{#if record.video?.previewUrl}
+						{#if safeVideoUrl}
 							<!-- svelte-ignore a11y_media_has_caption -->
-							<video controls src={record.video.previewUrl} class="max-h-96 w-full object-contain"
-							></video>
+							<video controls src={safeVideoUrl} class="max-h-96 w-full object-contain"></video>
 						{:else}
 							<div class="flex flex-col items-center gap-2.5 p-8 text-center text-on-veridt-blue">
 								<Video class="size-8 text-on-veridt-blue-muted" />

@@ -1,3 +1,5 @@
+import { sanitizeDownloadFilename } from '../security/urlSanitizer.ts';
+
 export const CORRELATION_ID_HEADER = 'X-Correlation-ID';
 
 export interface HttpClientConfig {
@@ -119,13 +121,13 @@ function extractFilenameFromDisposition(header: string | null): string | null {
 	const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(header);
 	if (utf8Match?.[1]) {
 		try {
-			return decodeURIComponent(utf8Match[1].trim());
+			return sanitizeDownloadFilename(decodeURIComponent(utf8Match[1].trim()));
 		} catch {
-			return utf8Match[1].trim();
+			return sanitizeDownloadFilename(utf8Match[1].trim());
 		}
 	}
 	const basicMatch = /filename="?([^";]+)"?/i.exec(header);
-	return basicMatch?.[1]?.trim() ?? null;
+	return sanitizeDownloadFilename(basicMatch?.[1]?.trim() ?? null);
 }
 
 export function createHttpClient(config: HttpClientConfig = {}): HttpClient {

@@ -26,6 +26,7 @@
 		captureSessionClient,
 		formatRecordTimestamp,
 		TextInput,
+		toSafeHttpUrl,
 		type CaptureSession,
 		type ScreenshotCaptureResult
 	} from '#lib';
@@ -85,6 +86,7 @@
 	const latestScreenshot = $derived(
 		screenshots.length > 0 ? screenshots[screenshots.length - 1] : null
 	);
+	const safeLatestScreenshotUrl = $derived(toSafeHttpUrl(latestScreenshot?.previewUrl));
 
 	function validateStartForm(): string | null {
 		if (!title.trim()) return 'Informe o título do registro de conteúdo.';
@@ -342,10 +344,10 @@
 		<div
 			class="flex min-h-96 flex-col items-center justify-center bg-surface-subtle/60 p-8 text-center"
 		>
-			{#if latestScreenshot?.previewUrl}
+			{#if safeLatestScreenshotUrl && latestScreenshot}
 				<div class="flex w-full max-w-4xl flex-col gap-3">
 					<img
-						src={latestScreenshot.previewUrl}
+						src={safeLatestScreenshotUrl}
 						alt="Última captura da sessão em andamento"
 						class="max-h-115 w-full rounded-lg border border-card-border bg-white object-contain"
 					/>

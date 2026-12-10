@@ -85,6 +85,7 @@
 			isRecoveringPassword = true;
 			recoveryStep = 'confirm';
 			resetToken = tokenFromUrl;
+			clearRecoveryQueryParams();
 		} else if (page.url.searchParams.get('recover') === '1') {
 			isRecoveringPassword = true;
 			recoveryStep = 'request';

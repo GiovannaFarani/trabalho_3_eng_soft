@@ -1,5 +1,6 @@
 <script lang="ts">
 	import {
+		Building2,
 		CircleQuestionMark,
 		FolderLock,
 		LockKeyhole,
@@ -14,6 +15,11 @@
 	import {
 		authLogoutClient,
 		authSession,
+		canAccessBilling,
+		canAccessCapture,
+		canAccessOrganization,
+		formatOrgRoleLabel,
+		formatTenantModeLabel,
 		formatUserDisplayLabel,
 		formatUserInitials,
 		ScrollArea
@@ -27,6 +33,12 @@
 		formatUserInitials(authSession.user?.nome, authSession.user?.email)
 	);
 	const userDisplayLabel = $derived(formatUserDisplayLabel(authSession.user));
+	const orgRoleLabel = $derived(formatOrgRoleLabel(authSession.orgRole));
+	const orgDisplayName = $derived(authSession.orgName ?? 'Organização Pessoal');
+	const tenantModeLabel = $derived(formatTenantModeLabel(authSession.tenantMode));
+	const creditBalanceLabel = $derived(
+		`${authSession.creditBalance} ${authSession.creditBalance === 1 ? 'Crédito' : 'Créditos'}`
+	);
 
 	$effect(() => {
 		if (!authSession.isAuthenticated) {
@@ -50,21 +62,43 @@
 
 	const navItems = [
 		{
+			id: 'capture',
 			label: 'Novo Registro',
 			icon: ScanLine,
 			href: null
 		},
 		{
+			id: 'records',
 			label: 'Meus Registros',
 			icon: FolderLock,
 			href: resolve('/(workspace)/records')
 		},
 		{
+			id: 'billing',
 			label: 'Comprar Créditos',
 			icon: Wallet,
 			href: null
+		},
+		{
+			id: 'organization',
+			label: 'Organização & Membros',
+			icon: Building2,
+			href: null
 		}
 	] as const;
+
+	function isNavItemVisible(id: (typeof navItems)[number]['id']): boolean {
+		switch (id) {
+			case 'capture':
+				return canAccessCapture(authSession.orgRole);
+			case 'records':
+				return true;
+			case 'billing':
+				return canAccessBilling(authSession.orgRole, authSession.billingGatewayEnabled);
+			case 'organization':
+				return canAccessOrganization(authSession.orgRole);
+		}
+	}
 </script>
 
 {#if authSession.isAuthenticated}
@@ -81,27 +115,29 @@
 				<nav class="flex flex-col gap-2" aria-label="Área de trabalho">
 					<p class="text-[10px] font-semibold text-on-veridt-blue-muted">ÁREA DE TRABALHO</p>
 
-					{#each navItems as item (item.label)}
-						{@const Icon = item.icon}
-						{@const isActive = item.href !== null && page.url.pathname.startsWith(item.href)}
-						{#if item.href}
-							<a
-								href={item.href}
-								class="flex h-11.5 flex-row items-center gap-2.75 rounded-lg px-3 text-[13px] transition-colors {isActive
-									? 'bg-veridt-blue-surface font-semibold text-white'
-									: 'font-normal text-on-veridt-blue hover:bg-veridt-blue-surface/60 hover:text-white'}"
-							>
-								<Icon class="size-4.5 shrink-0" />
-								<span>{item.label}</span>
-							</a>
-						{:else}
-							<button
-								type="button"
-								class="flex h-11.5 cursor-pointer flex-row items-center gap-2.75 rounded-lg px-3 text-left text-[13px] font-normal text-on-veridt-blue transition-colors hover:bg-veridt-blue-surface/60 hover:text-white"
-							>
-								<Icon class="size-4.5 shrink-0" />
-								<span>{item.label}</span>
-							</button>
+					{#each navItems as item (item.id)}
+						{#if isNavItemVisible(item.id)}
+							{@const Icon = item.icon}
+							{@const isActive = item.href !== null && page.url.pathname.startsWith(item.href)}
+							{#if item.href}
+								<a
+									href={item.href}
+									class="flex h-11.5 flex-row items-center gap-2.75 rounded-lg px-3 text-[13px] transition-colors {isActive
+										? 'bg-veridt-blue-surface font-semibold text-white'
+										: 'font-normal text-on-veridt-blue hover:bg-veridt-blue-surface/60 hover:text-white'}"
+								>
+									<Icon class="size-4.5 shrink-0" />
+									<span>{item.label}</span>
+								</a>
+							{:else}
+								<button
+									type="button"
+									class="flex h-11.5 cursor-pointer flex-row items-center gap-2.75 rounded-lg px-3 text-left text-[13px] font-normal text-on-veridt-blue transition-colors hover:bg-veridt-blue-surface/60 hover:text-white"
+								>
+									<Icon class="size-4.5 shrink-0" />
+									<span>{item.label}</span>
+								</button>
+							{/if}
 						{/if}
 					{/each}
 				</nav>
@@ -130,23 +166,35 @@
 
 		<div class="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
 			<header
-				class="flex h-20 shrink-0 flex-row items-center justify-between border-b border-card-border bg-white px-10"
+				class="flex h-20 shrink-0 flex-row items-center justify-between gap-4 border-b border-card-border bg-white px-10"
 			>
-				<div class="flex flex-row items-center gap-2.25">
-					<LockKeyhole class="size-3.75 text-on-white-secondary" />
-					<p class="text-xs text-on-white-secondary">Ambiente de evidências digitais</p>
+				<div class="flex min-w-0 flex-row items-center gap-2.5">
+					<LockKeyhole class="size-3.75 shrink-0 text-on-white-secondary" />
+					<p class="truncate text-xs font-medium text-on-white-main">{orgDisplayName}</p>
+					<span
+						class="hidden rounded-md border border-card-border bg-surface-subtle px-2 py-0.5 text-[10px] font-medium text-on-white-secondary sm:inline-flex"
+					>
+						{orgRoleLabel}
+					</span>
+					{#if authSession.tenantMode === 'DEDICATED_SILO'}
+						<span
+							class="hidden rounded-md border border-status-processing/25 bg-status-processing-bg px-2 py-0.5 text-[10px] font-medium text-status-processing md:inline-flex"
+						>
+							{tenantModeLabel}
+						</span>
+					{/if}
 				</div>
 
-				<div class="flex flex-row items-center gap-5.5">
+				<div class="flex shrink-0 flex-row items-center gap-5.5">
 					<div
-						class="rounded-md bg-surface-subtle px-2.5 py-1.5 text-[11px] text-on-white-secondary"
+						class="rounded-md bg-surface-subtle px-2.5 py-1.5 text-[11px] font-medium text-on-white-secondary"
 					>
-						Saldo: 12 Créditos
+						Saldo: {creditBalanceLabel}
 					</div>
 
 					<div class="flex flex-row items-center gap-2.5">
 						<div
-							class="flex size-8.25 items-center justify-center rounded-full bg-surface-subtle text-[11px] text-on-white-main"
+							class="flex size-8.25 items-center justify-center rounded-full bg-surface-subtle text-[11px] font-medium text-on-white-main"
 						>
 							{userInitials}
 						</div>

@@ -83,7 +83,7 @@
 			id: 'organization',
 			label: 'Organização & Membros',
 			icon: Building2,
-			href: null
+			href: resolve('/(workspace)/organization')
 		}
 	] as const;
 

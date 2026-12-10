@@ -20,6 +20,7 @@
 		ApiError,
 		authSession,
 		Button,
+		canAccessCapture,
 		Label,
 		recordsReaderClient,
 		TextInput,
@@ -262,7 +263,8 @@
 				const matchesQuery =
 					record.id.toLowerCase().includes(query) ||
 					record.title.toLowerCase().includes(query) ||
-					record.url.toLowerCase().includes(query);
+					record.url.toLowerCase().includes(query) ||
+					(record.createdByName?.toLowerCase().includes(query) ?? false);
 				if (!matchesQuery) return false;
 			}
 
@@ -323,10 +325,12 @@
 			</p>
 		</div>
 
-		<Button type="button" class="shrink-0">
-			<Plus class="size-4" />
-			Novo Registro
-		</Button>
+		{#if canAccessCapture(authSession.orgRole)}
+			<Button type="button" class="shrink-0">
+				<Plus class="size-4" />
+				Novo Registro
+			</Button>
+		{/if}
 	</div>
 
 	{#if hasLoaded && !loadError}
@@ -707,6 +711,11 @@
 							<div class="flex min-w-50 flex-1 flex-col gap-1">
 								<span class="text-xs font-semibold text-on-white-main">{record.title}</span>
 								<span class="text-[10px] text-on-white-tertiary">{record.url}</span>
+								{#if record.createdByName}
+									<span class="text-[10px] text-on-white-secondary">
+										Responsável: {record.createdByName}
+									</span>
+								{/if}
 							</div>
 
 							<!-- Data/Hora Início -->

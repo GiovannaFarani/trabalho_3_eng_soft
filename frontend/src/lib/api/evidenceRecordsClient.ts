@@ -2,6 +2,8 @@ import { authSession } from '../auth/session.svelte.ts';
 import {
 	createHttpClient,
 	type ApiResponse,
+	type BlobPayload,
+	type HttpBlobClient,
 	type HttpGetClient,
 	type RequestOptions
 } from './httpClient.ts';
@@ -19,6 +21,7 @@ export interface EvidenceRecordDto {
 	data_hora_fim: string | null;
 	detalhes_resumo: string;
 	status: BackendRecordStatus;
+	created_by_name?: string | null;
 }
 
 export interface EvidenceRecord {
@@ -32,6 +35,75 @@ export interface EvidenceRecord {
 	detailsSummary: string;
 	detailsMeta: string;
 	status: EvidenceRecordStatus;
+	createdByName: string | null;
+}
+
+export interface EvidenceArtifactDto {
+	id: string;
+	type: 'IMAGE' | 'VIDEO' | (string & {});
+	filename: string;
+	size_bytes?: number | null;
+	size_label?: string | null;
+	captured_at?: string | null;
+	sha256?: string | null;
+	preview_url?: string | null;
+	resolution?: string | null;
+}
+
+export interface EvidenceArtifact {
+	id: string;
+	type: 'IMAGE' | 'VIDEO' | (string & {});
+	filename: string;
+	sizeLabel: string | null;
+	capturedAtDate: string | null;
+	capturedAtTime: string | null;
+	sha256: string | null;
+	previewUrl: string | null;
+	resolution: string | null;
+}
+
+export interface EvidenceRecordDetailDto extends EvidenceRecordDto {
+	correlation_id?: string | null;
+	usuario_responsavel?: string | null;
+	cpf?: string | null;
+	oab?: string | null;
+	duracao?: string | null;
+	tipos_dados?: string | null;
+	nome_arquivo_zip?: string | null;
+	tamanho_arquivo_bytes?: number | null;
+	tamanho_arquivo_label?: string | null;
+	package_sha256?: string | null;
+	worm_active?: boolean;
+	worm_status?: string | null;
+	tsa_status?: string | null;
+	tsa_authority?: string | null;
+	tsa_timestamp?: string | null;
+	pades_signed?: boolean;
+	pades_status?: string | null;
+	images?: EvidenceArtifactDto[];
+	video?: EvidenceArtifactDto | null;
+	artifacts?: EvidenceArtifactDto[];
+}
+
+export interface EvidenceRecordDetail extends EvidenceRecord {
+	correlationId: string | null;
+	responsibleUser: string | null;
+	cpf: string | null;
+	oab: string | null;
+	durationLabel: string | null;
+	dataTypesSummary: string | null;
+	archiveFilename: string | null;
+	archiveSizeLabel: string | null;
+	packageSha256: string | null;
+	wormActive: boolean;
+	wormStatus: string;
+	tsaStatus: string | null;
+	tsaAuthority: string | null;
+	tsaTimestamp: string | null;
+	padesSigned: boolean;
+	padesStatus: string | null;
+	images: EvidenceArtifact[];
+	video: EvidenceArtifact | null;
 }
 
 /**
@@ -42,6 +114,26 @@ export interface EvidenceRecord {
  */
 export interface RecordsReaderClient {
 	listRecords(options?: RequestOptions): Promise<ApiResponse<EvidenceRecord[]>>;
+}
+
+/**
+ * Interface Segregation Principle (ISP):
+ * Narrow contract for fetching full forensic details of a single record (`GET /api/records/{id}`, REQ 13).
+ */
+export interface RecordDetailsClient {
+	getRecordDetails(
+		recordId: string,
+		options?: RequestOptions
+	): Promise<ApiResponse<EvidenceRecordDetail>>;
+}
+
+/**
+ * Interface Segregation Principle (ISP):
+ * Narrow contract for downloading forensic PDF reports and immutable ZIP packages (REQ 14, REQ 15).
+ */
+export interface RecordExportClient {
+	downloadReport(recordId: string, options?: RequestOptions): Promise<ApiResponse<BlobPayload>>;
+	downloadZip(recordId: string, options?: RequestOptions): Promise<ApiResponse<BlobPayload>>;
 }
 
 const NAIVE_ISO_TIMESTAMP_REGEX = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})/;
@@ -101,6 +193,15 @@ export function formatRecordTimestamp(value: string | null | undefined): {
 	};
 }
 
+export function formatBytes(bytes: number | null | undefined): string | null {
+	if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
+		return null;
+	}
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function splitDetailsSummary(summary: string): {
 	detailsSummary: string;
 	detailsMeta: string;
@@ -142,7 +243,62 @@ export function mapEvidenceRecordDto(dto: EvidenceRecordDto): EvidenceRecord {
 		endTime: end.time,
 		detailsSummary: details.detailsSummary,
 		detailsMeta: details.detailsMeta,
-		status: mapRecordStatus(dto.status)
+		status: mapRecordStatus(dto.status),
+		createdByName: dto.created_by_name?.trim() || null
+	};
+}
+
+function mapEvidenceArtifactDto(dto: EvidenceArtifactDto): EvidenceArtifact {
+	const timestamp = formatRecordTimestamp(dto.captured_at);
+	return {
+		id: String(dto.id),
+		type: dto.type,
+		filename: dto.filename,
+		sizeLabel: dto.size_label ?? formatBytes(dto.size_bytes),
+		capturedAtDate: timestamp.date,
+		capturedAtTime: timestamp.time,
+		sha256: dto.sha256 ?? null,
+		previewUrl: dto.preview_url ?? null,
+		resolution: dto.resolution ?? null
+	};
+}
+
+export function mapEvidenceRecordDetailDto(dto: EvidenceRecordDetailDto): EvidenceRecordDetail {
+	const base = mapEvidenceRecordDto(dto);
+	const rawArtifacts = Array.isArray(dto.artifacts) ? dto.artifacts : [];
+	const images = Array.isArray(dto.images)
+		? dto.images.map(mapEvidenceArtifactDto)
+		: rawArtifacts
+				.filter((artifact) => artifact.type.toUpperCase() === 'IMAGE')
+				.map(mapEvidenceArtifactDto);
+
+	const rawVideo =
+		dto.video ?? rawArtifacts.find((artifact) => artifact.type.toUpperCase() === 'VIDEO') ?? null;
+
+	return {
+		...base,
+		correlationId: dto.correlation_id ?? null,
+		responsibleUser: dto.usuario_responsavel?.trim() || base.createdByName,
+		cpf: dto.cpf?.trim() || null,
+		oab: dto.oab?.trim() || null,
+		durationLabel: dto.duracao?.trim() || null,
+		dataTypesSummary: dto.tipos_dados?.trim() || dto.detalhes_resumo || null,
+		archiveFilename: dto.nome_arquivo_zip?.trim() || null,
+		archiveSizeLabel: dto.tamanho_arquivo_label ?? formatBytes(dto.tamanho_arquivo_bytes),
+		packageSha256: dto.package_sha256?.trim() || null,
+		wormActive: dto.worm_active ?? dto.status === 'CONCLUIDO',
+		wormStatus:
+			dto.worm_status ??
+			(dto.status === 'CONCLUIDO'
+				? 'Armazenamento Imutável WORM Ativo'
+				: 'Aguardando selagem WORM'),
+		tsaStatus: dto.tsa_status ?? null,
+		tsaAuthority: dto.tsa_authority ?? null,
+		tsaTimestamp: dto.tsa_timestamp ?? null,
+		padesSigned: Boolean(dto.pades_signed),
+		padesStatus: dto.pades_status ?? null,
+		images,
+		video: rawVideo ? mapEvidenceArtifactDto(rawVideo) : null
 	};
 }
 
@@ -159,6 +315,35 @@ export function createRecordsReaderClient(httpClient: HttpGetClient): RecordsRea
 	};
 }
 
+export function createRecordDetailsClient(httpClient: HttpGetClient): RecordDetailsClient {
+	return {
+		async getRecordDetails(recordId, options) {
+			const encodedId = encodeURIComponent(recordId);
+			const response = await httpClient.get<EvidenceRecordDetailDto>(
+				`/api/records/${encodedId}`,
+				options
+			);
+			return {
+				data: mapEvidenceRecordDetailDto(response.data),
+				correlationId: response.correlationId
+			};
+		}
+	};
+}
+
+export function createRecordExportClient(httpClient: HttpBlobClient): RecordExportClient {
+	return {
+		downloadReport(recordId, options) {
+			const encodedId = encodeURIComponent(recordId);
+			return httpClient.getBlob(`/api/records/${encodedId}/report`, options);
+		},
+		downloadZip(recordId, options) {
+			const encodedId = encodeURIComponent(recordId);
+			return httpClient.getBlob(`/api/records/${encodedId}/zip`, options);
+		}
+	};
+}
+
 const evidenceServiceBaseUrl =
 	(import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
 		?.VITE_EVIDENCE_SERVICE_URL ?? '';
@@ -171,3 +356,8 @@ export const evidenceHttpClient = createHttpClient({
 
 export const recordsReaderClient: RecordsReaderClient =
 	createRecordsReaderClient(evidenceHttpClient);
+
+export const recordDetailsClient: RecordDetailsClient =
+	createRecordDetailsClient(evidenceHttpClient);
+
+export const recordExportClient: RecordExportClient = createRecordExportClient(evidenceHttpClient);

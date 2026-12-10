@@ -3,10 +3,16 @@ import { createHttpClient } from '../api/httpClient.ts';
 import {
 	AUTH_TOKEN_STORAGE_KEY,
 	AUTH_USER_STORAGE_KEY,
+	canAccessBilling,
+	canAccessCapture,
+	canAccessOrganization,
 	createAuthSessionStore,
 	decodeJwtUser,
+	formatOrgRoleLabel,
+	formatTenantModeLabel,
 	formatUserDisplayLabel,
 	formatUserInitials,
+	isBillingGatewayEnabled,
 	type KeyValueStorage
 } from './session.svelte.ts';
 
@@ -152,5 +158,64 @@ describe('AuthSessionStore (ISP) & JWT helpers', () => {
 				oab: null
 			})
 		).toBe('Maria Oliveira');
+	});
+
+	it('decodes organizational JWT claims and updates shared credit balance', () => {
+		const nowMs = 1_700_000_000_000;
+		const storage = createMemoryStorage();
+		const orgToken = makeJwt({
+			sub: 'user-99',
+			nome: 'Dr. Fulano',
+			email: 'fulano@exemplo.com.br',
+			role: 'ADVOGADO',
+			oab: '45.678/BA',
+			org_id: 'org-law-1',
+			org_name: 'Escritório Silva',
+			org_role: 'RECORDER',
+			tenant_mode: 'DEDICATED_SILO',
+			credit_balance: 12,
+			exp: Math.floor(nowMs / 1000) + 3600
+		});
+
+		const session = createAuthSessionStore({
+			storage,
+			now: () => nowMs,
+			billingGatewayEnabled: false
+		});
+		session.setSession(orgToken);
+
+		expect(session.orgId).toBe('org-law-1');
+		expect(session.orgName).toBe('Escritório Silva');
+		expect(session.orgRole).toBe('RECORDER');
+		expect(session.tenantMode).toBe('DEDICATED_SILO');
+		expect(session.creditBalance).toBe(12);
+		expect(session.billingGatewayEnabled).toBe(false);
+
+		session.setCreditBalance(11);
+		expect(session.creditBalance).toBe(11);
+
+		session.updateOrganizationContext({ org_role: 'ORG_ADMIN', org_name: 'Nova Org' });
+		expect(session.orgRole).toBe('ORG_ADMIN');
+		expect(session.orgName).toBe('Nova Org');
+	});
+
+	it('enforces RBAC visibility helpers and on-premises billing flag', () => {
+		expect(canAccessCapture('ORG_ADMIN')).toBe(true);
+		expect(canAccessCapture('RECORDER')).toBe(true);
+		expect(canAccessCapture('VIEWER')).toBe(false);
+
+		expect(canAccessBilling('ORG_ADMIN', true)).toBe(true);
+		expect(canAccessBilling('ORG_ADMIN', false)).toBe(false);
+		expect(canAccessBilling('RECORDER', true)).toBe(false);
+		expect(canAccessBilling('VIEWER', true)).toBe(false);
+
+		expect(canAccessOrganization('ORG_ADMIN')).toBe(true);
+		expect(canAccessOrganization('RECORDER')).toBe(false);
+		expect(canAccessOrganization('VIEWER')).toBe(false);
+
+		expect(isBillingGatewayEnabled('false')).toBe(false);
+		expect(isBillingGatewayEnabled('true')).toBe(true);
+		expect(formatOrgRoleLabel('VIEWER')).toBe('Visualizador');
+		expect(formatTenantModeLabel('DEDICATED_SILO')).toBe('Silo Dedicado');
 	});
 });

@@ -1,0 +1,126 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+	createBillingOrdersClient,
+	createBillingPackagesClient,
+	formatCep,
+	formatPhone
+} from './billingClient.ts';
+import { CORRELATION_ID_HEADER, createHttpClient } from './httpClient.ts';
+
+function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
+	return new Response(JSON.stringify(body), {
+		status: 200,
+		headers: {
+			'content-type': 'application/json',
+			...init.headers
+		},
+		...init
+	});
+}
+
+describe('billingClient (ISP: packages & orders)', () => {
+	it('lists credit packages from GET /api/billing/packages', async () => {
+		const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+			jsonResponse([
+				{
+					id: 'basico',
+					nome: 'Pacote Básico - 5 créditos',
+					quantidade_creditos: 5,
+					valor_por_credito: 19.9,
+					descricao_beneficios: 'Para registros pontuais.'
+				}
+			])
+		);
+
+		const httpClient = createHttpClient({
+			baseUrl: 'http://localhost:3001',
+			generateCorrelationId: () => 'corr-pkg',
+			fetchFn
+		});
+		const client = createBillingPackagesClient(httpClient);
+
+		const result = await client.listPackages();
+		expect(fetchFn.mock.calls[0][0]).toBe('http://localhost:3001/api/billing/packages');
+		expect(result.data).toEqual([
+			{
+				id: 'basico',
+				name: 'Pacote Básico - 5 créditos',
+				credits: 5,
+				pricePerCredit: 19.9,
+				totalPrice: 99.5,
+				description: 'Para registros pontuais.'
+			}
+		]);
+	});
+
+	it('creates a PIX payment order and polls its status', async () => {
+		const fetchFn = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(
+				jsonResponse(
+					{
+						order_id: 'ORD-4821',
+						status: 'PENDING',
+						payment_method: 'VERIDT_PIX',
+						amount_brl: 253.5,
+						credits: 15,
+						pix_copy_paste: '00020126580014BR.GOV.BCB.PIX',
+						pix_qr_code_base64: 'iVBORw0KGgo='
+					},
+					{
+						headers: {
+							'content-type': 'application/json',
+							[CORRELATION_ID_HEADER]: 'corr-ord-1'
+						}
+					}
+				)
+			)
+			.mockResolvedValueOnce(
+				jsonResponse({
+					order_id: 'ORD-4821',
+					status: 'PAID',
+					payment_method: 'VERIDT_PIX',
+					amount_brl: 253.5,
+					credits: 15,
+					credit_balance: 27
+				})
+			);
+
+		const httpClient = createHttpClient({
+			getAuthToken: () => 'jwt-admin',
+			generateCorrelationId: () => 'corr-ord-1',
+			fetchFn
+		});
+		const ordersClient = createBillingOrdersClient(httpClient);
+
+		const created = await ordersClient.createOrder({
+			package_id: 'medio',
+			payment_method: 'VERIDT_PIX',
+			nome_completo: 'Dr. Fulano',
+			email: 'fulano@exemplo.com.br',
+			telefone: '(71) 99984-2760',
+			cpf: '123.456.789-09',
+			cep: '41820-020',
+			endereco: 'Av. Tancredo Neves',
+			numero: '620',
+			complemento: 'Sala 804',
+			bairro: 'Caminho das Árvores',
+			cidade: 'Salvador',
+			estado: 'BA'
+		});
+
+		expect(created.correlationId).toBe('corr-ord-1');
+		expect(created.data.orderId).toBe('ORD-4821');
+		expect(created.data.pixCopyPaste).toBe('00020126580014BR.GOV.BCB.PIX');
+
+		const polled = await ordersClient.getOrderStatus('ORD-4821');
+		expect(polled.data.status).toBe('PAID');
+		expect(polled.data.creditBalance).toBe(27);
+	});
+
+	it('formats CEP and Brazilian phone numbers', () => {
+		expect(formatCep('41820020')).toBe('41820-020');
+		expect(formatPhone('71999842760')).toBe('(71) 99984-2760');
+		expect(formatPhone('7133334444')).toBe('(71) 3333-4444');
+	});
+});

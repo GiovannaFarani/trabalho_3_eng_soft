@@ -26,9 +26,10 @@
 		canAccessBilling,
 		creditLedgerClient,
 		formatCep,
-		formatCpf,
+		formatCpfOrCnpj,
 		formatCurrencyBrl,
 		formatPhone,
+		isValidCpfOrCnpjLength,
 		Label,
 		TextInput,
 		type CreditPackage,
@@ -150,7 +151,9 @@
 		if (!fullName.trim()) return 'Informe o nome completo para faturamento.';
 		if (!email.trim() || !email.includes('@')) return 'Informe um e-mail válido.';
 		if (phone.replace(/\D/g, '').length < 10) return 'Informe um telefone válido com DDD.';
-		if (cpf.replace(/\D/g, '').length !== 11) return 'Informe um CPF válido com 11 dígitos.';
+		if (!isValidCpfOrCnpjLength(cpf)) {
+			return 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.';
+		}
 		if (cep.replace(/\D/g, '').length !== 8) return 'Informe um CEP válido com 8 dígitos.';
 		if (!neighborhood.trim()) return 'Informe o bairro.';
 		if (!street.trim()) return 'Informe o endereço.';
@@ -170,6 +173,7 @@
 			return;
 		}
 
+		const documentDigits = cpf.replace(/\D/g, '');
 		isSubmittingOrder = true;
 		try {
 			const response = await billingOrdersClient.createOrder({
@@ -179,6 +183,7 @@
 				email: email.trim(),
 				telefone: phone.trim(),
 				cpf: cpf.trim(),
+				cnpj: documentDigits.length === 14 ? cpf.trim() : null,
 				cep: cep.trim(),
 				endereco: street.trim(),
 				numero: number.trim(),
@@ -398,12 +403,12 @@
 
 			<div class="grid grid-cols-1 gap-4.5 md:grid-cols-3">
 				<TextInput
-					label="CPF"
+					label="CPF / CNPJ"
 					type="text"
-					placeholder="123.456.789-09"
+					placeholder="123.456.789-09 ou 12.345.678/0001-99"
 					value={cpf}
 					oninput={(event) => {
-						cpf = formatCpf(event.currentTarget.value);
+						cpf = formatCpfOrCnpj(event.currentTarget.value);
 					}}
 				/>
 				<TextInput

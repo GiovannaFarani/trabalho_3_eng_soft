@@ -3,7 +3,9 @@ import {
 	createBillingOrdersClient,
 	createBillingPackagesClient,
 	formatCep,
-	formatPhone
+	formatCpfOrCnpj,
+	formatPhone,
+	isValidCpfOrCnpjLength
 } from './billingClient.ts';
 import { CORRELATION_ID_HEADER, createHttpClient } from './httpClient.ts';
 
@@ -118,9 +120,14 @@ describe('billingClient (ISP: packages & orders)', () => {
 		expect(polled.data.creditBalance).toBe(27);
 	});
 
-	it('formats CEP and Brazilian phone numbers', () => {
+	it('formats CEP, phone, CPF, and CNPJ values (ADR-015)', () => {
 		expect(formatCep('41820020')).toBe('41820-020');
 		expect(formatPhone('71999842760')).toBe('(71) 99984-2760');
 		expect(formatPhone('7133334444')).toBe('(71) 3333-4444');
+		expect(formatCpfOrCnpj('12345678909')).toBe('123.456.789-09');
+		expect(formatCpfOrCnpj('12345678000199')).toBe('12.345.678/0001-99');
+		expect(isValidCpfOrCnpjLength('123.456.789-09')).toBe(true);
+		expect(isValidCpfOrCnpjLength('12.345.678/0001-99')).toBe(true);
+		expect(isValidCpfOrCnpjLength('12345')).toBe(false);
 	});
 });

@@ -1,8 +1,8 @@
-# Veridt — Trabalho III (Engenharia de Software Aplicada)
+# Veridt — Plataforma de Preservação de Provas Digitais (100%)
 
-Implementação funcional do recorte arquitetural da plataforma **Veridt** (preservação de provas digitais), cobrindo **31,25%** dos requisitos (`REQ 01`, `REQ 02`, `REQ 03`, `REQ 04` e `REQ 12`) sobre uma **Service-Based Architecture (ADR-014)**.
+Implementação completa da plataforma **Veridt** cobrindo **100% do escopo** (**16/16 requisitos funcionais originais** `REQ 01`–`REQ 15` + **4 requisitos corporativos/on-premises** `NR1`–`NR4`) sobre uma **Service-Based Architecture (ADRs 001–020)**.
 
-Para o detalhamento formal dos requisitos implementados, cálculo de cobertura e mapeamento arquitetural, consulte [`REQUISITOS_SPRINT.md`](REQUISITOS_SPRINT.md).
+Para o mapeamento detalhado de requisitos, ADRs e princípios SOLID, consulte [`REQUISITOS_SPRINT.md`](REQUISITOS_SPRINT.md) e a pasta [`adrs/`](adrs/).
 
 ---
 
@@ -10,146 +10,122 @@ Para o detalhamento formal dos requisitos implementados, cálculo de cobertura e
 
 | Componente | Diretório | Porta | Responsabilidade |
 | :--- | :--- | :---: | :--- |
-| **Portal Web (Frontend)** | `frontend/` | `5173` | Interface SvelteKit (Telas 1 e 4), clientes HTTP segregados (ISP) com injeção automática de `X-Correlation-ID` e `Authorization` |
-| **Core & Billing Service (IAM)** | `sevices/core-service/` | `3001` | Cadastro (`REQ 01`), Recuperação de Senha (`REQ 02`), Login JWT (`REQ 03`), Logout com Blacklist (`REQ 04`) |
-| **Evidence & Notification Service** | `sevices/evidence-service/` | `3002` | Listagem de registros com isolamento de tenant (`REQ 12`) + Worker RabbitMQ/SMTP com Retry e DLQ (`REQ 02`) |
-| **PostgreSQL 15** | `database/` | `5432` | Banco relacional ACID compartilhado (`users`, `revoked_tokens`, `password_resets`, `records`) |
-| **RabbitMQ 3 (Management)** | `docker-compose.yml` | `5672` / `15672` | Broker assíncrono (`password_recovery_queue` e `password_recovery_dlq`) |
+| **Portal Web (Frontend)** | `frontend/` | `5173` | Interface SvelteKit + TypeScript (Telas 1 a 6), RBAC visual, clientes HTTP segregados por domínio (ISP) com `X-Correlation-ID` e `Authorization` |
+| **Core & Billing Service** | `sevices/core-service/` | `3001` | IAM (`REQ 01`–`04`), Organizações & Membros (`NR1`), Carteira Compartilhada ACID (`NR2`), Compra de Créditos PIX/Mercado Pago + Webhooks (`REQ 05`–`07`) |
+| **Evidence & Notification Service** | `sevices/evidence-service/` | `3002` | Listagem (`REQ 12`), Detalhes (`REQ 13`), Relatório PDF Forense PAdES (`REQ 14`), Pacote ZIP WORM com Carimbo RFC 3161 (`REQ 15`), Worker RabbitMQ/SMTP com Retry/DLQ (`REQ 02`, `07`, `10`, `11b`) |
+| **Capture Engine Service** | `sevices/capture-service/` | `3003` | Sessões isoladas de navegador headless (Playwright), captura de tela e vídeo com SHA-256 na origem e estorno compensatório (`REQ 08`, `09`, `11a`) |
+| **PostgreSQL (Híbrido)** | `database/` | `5432` | Banco compartilhado com RLS (`SHARED_POOL`) e instância dedicada (`DEDICATED_SILO` — `NR3` / ADR-017) |
+| **RabbitMQ 3** | `docker-compose.yml` | `5672` / `15672` | Mensageria assíncrona com Retry e Dead Letter Queue (ADR-007) |
+| **MinIO (S3 WORM)** | `docker-compose.yml` | `9000` / `9001` | Object Storage compatível com S3 e Object Lock WORM (ADR-016) |
+| **MailHog / Mailtrap** | `docker-compose.yml` | `1025` / `8025` | Servidor SMTP para inspeção de e-mails transacionais |
 
 ---
 
-## Pré-requisitos
+## Telas do Portal Web (`frontend/`)
 
-- **Docker** e **Docker Compose**
-- **Python 3.11+** (com `pip` / `venv`)
-- **Node.js 20+** (ou **Bun**) para o frontend
-- Uma conta gratuita no [Mailtrap.io](https://mailtrap.io/) (*Email Testing > Inboxes*) ou outro servidor SMTP de testes para o disparo de e-mails do `REQ 02`
+| Tela | Rota | Requisitos | Controle de Acesso (RBAC) |
+| :--- | :--- | :--- | :--- |
+| **Tela 1** — Acesso, Cadastro e Recuperação de Senha | `/login` e `/reset-password` | `REQ 01`, `REQ 02`, `REQ 03` | Público |
+| **Tela 2** — Comprar Créditos & Pagamento | `/billing` | `REQ 05`, `REQ 06`, `REQ 07` | Apenas `ORG_ADMIN` (oculto quando `VITE_BILLING_GATEWAY_ENABLED=false`) |
+| **Tela 3** — Estúdio de Captura | `/capture` | `REQ 08`, `REQ 09`, `REQ 10`, `REQ 11a/b` | `ORG_ADMIN` e `RECORDER` (oculto para `VIEWER`) |
+| **Tela 4** — Meus Registros & Logout | `/records` | `REQ 04`, `REQ 12`, `NR2` | Todos os papéis autenticados |
+| **Tela 5** — Detalhes, Relatório PDF e ZIP | `/records/[id]` | `REQ 13`, `REQ 14`, `REQ 15`, `NR4` | Todos os papéis autenticados (isolado por organização) |
+| **Tela 6** — Organização, Membros e Extrato | `/organization` | `NR1`, `NR2`, `NR3` | Apenas `ORG_ADMIN` |
 
 ---
 
-## Passo a Passo para Executar Localmente
+## Executando o Ambiente Completo
 
-### 1. Clonar o repositório
+### Opção A — Docker Compose (SaaS ou On-Premises)
+
+1. Configure as variáveis de ambiente a partir dos exemplos (`.env.example` na raiz e em cada serviço).
+2. Suba todos os serviços com um único comando:
 
 ```bash
-git clone <URL_DO_REPOSITORIO>
-cd trabalho_3_eng_soft
+docker compose up --build
 ```
 
-### 2. Subir PostgreSQL e RabbitMQ com Docker
+#### Testando Modo SaaS vs. On-Premises (NR4 / ADR-019)
+
+- **Modo SaaS (padrão):**
+  ```env
+  DEPLOYMENT_MODE=SAAS
+  BILLING_GATEWAY_ENABLED=true
+  VITE_BILLING_GATEWAY_ENABLED=true
+  ```
+- **Modo On-Premises (sem gateway PIX externo):**
+  ```env
+  DEPLOYMENT_MODE=ON_PREM
+  BILLING_GATEWAY_ENABLED=false
+  VITE_BILLING_GATEWAY_ENABLED=false
+  ```
+  Nesse modo, o portal web oculta automaticamente a aba/rota **Comprar Créditos** (`/billing`) e o `core-service` utiliza alocação contratual de créditos.
+
+---
+
+### Opção B — Execução Local para Desenvolvimento
+
+#### 1. Infraestrutura (`PostgreSQL` + `RabbitMQ`)
 
 ```bash
 docker compose up -d
 ```
 
-Na primeira inicialização, o PostgreSQL executa automaticamente:
-- `database/init.sql` (criação das tabelas `users`, `revoked_tokens`, `password_resets` e `records`)
-- `database/seed.sql` (usuário de teste e 5 registros cobrindo todos os estados da ADR-012)
-
-> **Painel do RabbitMQ:** acesse `http://localhost:15672` com usuário `veridt` e senha `veridt_password`.
-
-> **Usuário seed para login rápido:**
-> - **E-mail:** `fulano@exemplo.com.br`
-> - **Senha:** `Senha@123`
-> - **Perfil:** `ADVOGADO` (`OAB: 45.678 / BA`)
-
-### 3. Configurar os arquivos `.env`
-
-Crie o `.env` de cada serviço a partir dos respectivos `.env.example`:
+#### 2. Serviços Backend (terminais separados)
 
 ```bash
-cp sevices/core-service/.env.example sevices/core-service/.env
-cp sevices/evidence-service/.env.example sevices/evidence-service/.env
-```
-
-Verifique/ajuste as variáveis principais:
-- **`JWT_SECRET`**: deve ser **idêntico** em `sevices/core-service/.env` e `sevices/evidence-service/.env` (mínimo 32 caracteres).
-- **`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`** em `sevices/evidence-service/.env`: preencha com as credenciais SMTP do Mailtrap.
-- **`ENABLE_EMBEDDED_CONSUMER`** em `sevices/evidence-service/.env`:
-  - Defina como `true` para rodar o consumidor RabbitMQ/SMTP junto com a API do `evidence-service`, **ou**
-  - Mantenha `false` e execute `python run_consumer.py` em um terminal separado (útil para acompanhar os logs do worker isoladamente).
-
-### 4. Executar os 3 serviços (em terminais separados)
-
-#### Terminal 1 — Core & Billing Service (porta `3001`)
-
-```bash
+# Terminal 1 — Core & Billing Service (porta 3001)
 cd sevices/core-service
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 3001 --reload
-```
 
-Documentação interativa (Swagger): `http://localhost:3001/docs`
-
-#### Terminal 2 — Evidence & Notification Service (porta `3002`)
-
-```bash
+# Terminal 2 — Evidence & Notification Service (porta 3002)
 cd sevices/evidence-service
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 3002 --reload
+
+# Terminal 3 — Capture Engine Service (porta 3003, quando disponível)
+cd sevices/capture-service
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --host 0.0.0.0 --port 3003 --reload
 ```
 
-Documentação interativa (Swagger): `http://localhost:3002/docs`
-
-> Se `ENABLE_EMBEDDED_CONSUMER=false` no `.env` do `evidence-service`, inicie também o worker em outro terminal (com o mesmo `.venv` ativo):
-> ```bash
-> cd sevices/evidence-service
-> python run_consumer.py
-> ```
-
-#### Terminal 3 — Portal Web / Frontend (porta `5173`)
+#### 3. Portal Web / Frontend (porta `5173`)
 
 ```bash
 cd frontend
-npm install   # ou: bun install
-npm run dev   # ou: bun run dev
+bun install   # ou: npm install
+bun run dev   # ou: npm run dev
 ```
 
-Acesse o Portal Web em: `http://localhost:5173`
-
-> O `vite.config.ts` já faz proxy automático de `/api/auth` → `http://localhost:3001` e `/api/records` → `http://localhost:3002`. Caso queira apontar para URLs diferentes, configure `VITE_CORE_SERVICE_URL` e `VITE_EVIDENCE_SERVICE_URL` em `frontend/.env`.
+Acesse em `http://localhost:5173`. O [`frontend/vite.config.ts`](frontend/vite.config.ts) faz proxy automático de:
+- `/api/auth`, `/api/organizations`, `/api/billing` → `http://localhost:3001` (`VITE_CORE_SERVICE_URL`)
+- `/api/records` → `http://localhost:3002` (`VITE_EVIDENCE_SERVICE_URL`)
+- `/api/captures` → `http://localhost:3003` (`VITE_CAPTURE_SERVICE_URL`)
 
 ---
 
-## Executando os Testes
+## Executando as Suítes de Testes
 
-### Core Service
-```bash
-cd sevices/core-service
-pytest -v
-```
+### Frontend (`vitest`, `svelte-check`, `eslint`)
 
-### Evidence Service
-```bash
-cd sevices/evidence-service
-pytest -v
-```
-
-### Frontend
 ```bash
 cd frontend
-npm run test        # testes unitários (Vitest)
-npm run check       # verificação de tipos (svelte-check)
+bun --bun run check
+bunx --bun eslint .
+bunx --bun vitest --run --project server
+bun --bun run build
 ```
 
----
+### Backend (`pytest`)
 
-## Estrutura de Pastas
+```bash
+# Core Service (inclui test_architecture.py e test_shared_copies_in_sync.py)
+cd sevices/core-service && .venv/bin/pytest
 
-```text
-.
-├── database/
-│   ├── init.sql                  # Schema PostgreSQL (users, revoked_tokens, password_resets, records)
-│   └── seed.sql                  # Usuário padrão (Dr. Fulano) e 5 registros de exemplo
-├── docker-compose.yml            # PostgreSQL 15 + RabbitMQ 3 (Management)
-├── frontend/                     # Portal Web (SvelteKit + Tailwind + Vitest)
-├── sevices/
-│   ├── core-service/             # Core & Billing Service — Porta 3001 (FastAPI)
-│   └── evidence-service/         # Evidence & Notification Service — Porta 3002 (FastAPI + Worker SMTP)
-├── README.md                     # Este guia de execução
-└── REQUISITOS_SPRINT.md          # Escopo formal, cálculo de cobertura (31,25%) e mapeamento arquitetural
+# Evidence Service
+cd sevices/evidence-service && .venv/bin/pytest
 ```

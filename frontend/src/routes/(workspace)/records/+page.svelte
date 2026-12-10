@@ -754,13 +754,13 @@
 
 							<!-- Ações -->
 							<div class="w-37.5 shrink-0">
-								<button
-									type="button"
+								<a
+									href={resolve('/(workspace)/records/[id]', { id: record.id })}
 									class="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-on-white-main transition-colors hover:text-status-processing hover:underline"
 								>
 									<span>Visualizar Detalhes</span>
 									<ArrowUpRight class="size-3.5 shrink-0" />
-								</button>
+								</a>
 							</div>
 						</div>
 					{/each}

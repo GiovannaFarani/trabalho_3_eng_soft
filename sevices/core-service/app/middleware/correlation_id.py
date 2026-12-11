@@ -1,16 +1,4 @@
-"""Middleware de Correlation ID + log de acesso estruturado (ADR-009).
-
-Para cada requisição HTTP:
-  1. lê o header X-Correlation-ID; se ausente ou malformado, gera um UUID4;
-  2. guarda o ID numa ContextVar (visível em todo o código da requisição) e em
-     request.state.correlation_id;
-  3. devolve o mesmo ID no header X-Correlation-ID da resposta;
-  4. ao final, imprime um JSON: timestamp, service, correlationId, method,
-     path, statusCode (mais event, level e durationMs).
-
-É um middleware ASGI "puro" (não BaseHTTPMiddleware) para que a ContextVar
-propague corretamente para os endpoints síncronos executados em threadpool.
-"""
+"""Middleware de Correlation ID + log de acesso estruturado (ADR-009)."""
 import logging
 import re
 import time
@@ -39,7 +27,8 @@ class CorrelationIdMiddleware:
                 break
         correlation_id = incoming if incoming and _VALID_ID.match(incoming) else str(uuid.uuid4())
 
-        scope.setdefault("state", {})["correlation_id"] = correlation_id
+        state = scope.setdefault("state", {})
+        state["correlation_id"] = correlation_id
         token = correlation_id_var.set(correlation_id)
         status_holder = {"code": 500}
         started = time.perf_counter()
@@ -65,5 +54,8 @@ class CorrelationIdMiddleware:
                 path=scope.get("path"),
                 statusCode=status_holder["code"],
                 durationMs=round((time.perf_counter() - started) * 1000, 2),
+                organization_id=state.get("organization_id"),
+                actor_user_id=state.get("actor_user_id"),
+                actor_role=state.get("actor_role"),
             )
             correlation_id_var.reset(token)

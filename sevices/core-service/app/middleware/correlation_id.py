@@ -1,46 +1,61 @@
-
-import json
+"""Middleware de Correlation ID + log de acesso estruturado (ADR-009)."""
 import logging
+import re
 import time
 import uuid
-from contextvars import ContextVar
 
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
-from starlette.responses import Response
+from app.logging_config import correlation_id_var, log_event
 
-CORRELATION_ID_HEADER = "X-Correlation-ID"
-correlation_id_ctx: ContextVar[str] = ContextVar("correlation_id", default="")
-
-logger = logging.getLogger("veridt.http")
+HEADER_NAME = "X-Correlation-ID"
+# Só aceitamos IDs "seguros": evita injeção de quebras de linha/lixo nos logs.
+_VALID_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
-def get_correlation_id() -> str:
-    return correlation_id_ctx.get()
+class CorrelationIdMiddleware:
+    def __init__(self, app) -> None:
+        self.app = app
 
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
 
-class CorrelationIdMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next) -> Response:
-        cid = request.headers.get(CORRELATION_ID_HEADER) or str(uuid.uuid4())
-        token = correlation_id_ctx.set(cid)
-        request.state.correlation_id = cid
-        start = time.perf_counter()
+        incoming = None
+        for name, value in scope.get("headers", []):
+            if name == b"x-correlation-id":
+                incoming = value.decode("latin-1")
+                break
+        correlation_id = incoming if incoming and _VALID_ID.match(incoming) else str(uuid.uuid4())
+
+        state = scope.setdefault("state", {})
+        state["correlation_id"] = correlation_id
+        token = correlation_id_var.set(correlation_id)
+        status_holder = {"code": 500}
+        started = time.perf_counter()
+
+        async def send_with_header(message) -> None:
+            if message["type"] == "http.response.start":
+                status_holder["code"] = message["status"]
+                headers = [
+                    (k, v) for k, v in message.get("headers", [])
+                    if k.lower() != b"x-correlation-id"
+                ]
+                headers.append((HEADER_NAME.lower().encode(), correlation_id.encode()))
+                message = {**message, "headers": headers}
+            await send(message)
 
         try:
-            response = await call_next(request)
+            await self.app(scope, receive, send_with_header)
         finally:
-            duration_ms = round((time.perf_counter() - start) * 1000, 2)
-            log_payload = {
-                "correlationId": cid,
-                "method": request.method,
-                "path": request.url.path,
-                "organization_id": getattr(request.state, "organization_id", None),
-                "actor_user_id": getattr(request.state, "actor_user_id", None),
-                "actor_role": getattr(request.state, "actor_role", None),
-                "duration_ms": duration_ms,
-            }
-            logger.info(json.dumps(log_payload, ensure_ascii=False))
-            correlation_id_ctx.reset(token)
-
-        response.headers[CORRELATION_ID_HEADER] = cid
-        return response
+            log_event(
+                logging.INFO,
+                "http_request",
+                method=scope.get("method"),
+                path=scope.get("path"),
+                statusCode=status_holder["code"],
+                durationMs=round((time.perf_counter() - started) * 1000, 2),
+                organization_id=state.get("organization_id"),
+                actor_user_id=state.get("actor_user_id"),
+                actor_role=state.get("actor_role"),
+            )
+            correlation_id_var.reset(token)

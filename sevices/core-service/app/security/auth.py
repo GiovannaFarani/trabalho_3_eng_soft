@@ -1,3 +1,4 @@
+"""Autenticação JWT + Blacklist + RBAC (ADR-005, ADR-010 e ADR-018)."""
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -18,12 +19,17 @@ class AuthenticatedUser:
     email: Optional[str]
     role: str
     oab: Optional[str]
-    org_id: Optional[str]
-    org_role: str
-    token: str
+    org_id: Optional[str] = None
+    org_role: str = "VIEWER"
+
+
+class AuthenticationError(Exception):
+    """Token ausente, inválido, expirado ou revogado."""
 
 
 class TokenVerifier:
+    """Valida um JWT (regra de negócio), sem saber nada de HTTP."""
+
     def __init__(self, secret: str, algorithm: str, blacklist: ITokenBlacklist) -> None:
         self._secret = secret
         self._algorithm = algorithm
@@ -31,84 +37,84 @@ class TokenVerifier:
 
     def verify(self, token: str) -> AuthenticatedUser:
         try:
-            payload = jwt.decode(token, self._secret, algorithms=[self._algorithm])
-        except jwt.ExpiredSignatureError:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Token expirado. Faça login novamente.",
-                headers=_UNAUTHENTICATED,
+            claims = jwt.decode(
+                token,
+                self._secret,
+                algorithms=[self._algorithm],
+                options={"require": ["exp", "sub"]},
             )
-        except jwt.InvalidTokenError:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Token inválido.",
-                headers=_UNAUTHENTICATED,
-            )
+        except jwt.ExpiredSignatureError as exc:
+            raise AuthenticationError("Token expirado. Faça login novamente.") from exc
+        except jwt.InvalidTokenError as exc:
+            raise AuthenticationError("Token inválido.") from exc
 
         if self._blacklist.is_revoked(token):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Sessão encerrada. Faça login novamente.",
-                headers=_UNAUTHENTICATED,
-            )
+            raise AuthenticationError("Sessão encerrada. Faça login novamente")
 
+        role = claims.get("role")
+        if not role:
+            raise AuthenticationError("Token inválido.")
         return AuthenticatedUser(
-            id=str(payload["sub"]),
-            nome=payload.get("nome"),
-            email=payload.get("email"),
-            role=payload.get("role", "USUARIO_COMUM"),
-            oab=payload.get("oab"),
-            org_id=payload.get("org_id"),
-            org_role=payload.get("org_role", "VIEWER"),
-            token=token,
+            id=str(claims["sub"]),
+            nome=claims.get("nome"),
+            email=claims.get("email"),
+            role=role,
+            oab=claims.get("oab"),
+            org_id=claims.get("org_id"),
+            org_role=claims.get("org_role", "VIEWER"),
         )
 
 
-_verifier_provider: Optional[Callable[[], TokenVerifier]] = None
-
-
-def configure_token_verifier(provider: Callable[[], TokenVerifier]) -> None:
-    global _verifier_provider
-    _verifier_provider = provider
+def get_token_verifier() -> TokenVerifier:  # pragma: no cover - sobrescrita por app.dependencies
+    raise NotImplementedError("Registre o provider em app.dependencies")
 
 
 def get_current_user(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+    verifier: TokenVerifier = Depends(get_token_verifier),
 ) -> AuthenticatedUser:
-    if not credentials or credentials.scheme.lower() != "bearer":
+    if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Credenciais de autenticação não fornecidas.",
+            status.HTTP_401_UNAUTHORIZED,
+            "Autenticação necessária.",
             headers=_UNAUTHENTICATED,
         )
-    if _verifier_provider is None:
-        raise RuntimeError("TokenVerifier não configurado.")
+    try:
+        user = verifier.verify(credentials.credentials)
+    except AuthenticationError as exc:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, str(exc), headers=_UNAUTHENTICATED
+        ) from exc
 
-    user = _verifier_provider().verify(credentials.credentials)
-    # Disponibiliza contexto organizacional para o middleware de log (ADR-009)
     request.state.actor_user_id = user.id
     request.state.organization_id = user.org_id
     request.state.actor_role = user.org_role
     return user
 
 
-def require_roles(*allowed_roles: str) -> Callable:
-    """RBAC de perfil profissional (ADVOGADO / USUARIO_COMUM)."""
-    def _checker(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+def require_roles(*allowed_roles: str) -> Callable[..., AuthenticatedUser]:
+    """RBAC profissional: permite apenas os papéis informados ('ADVOGADO', 'USUARIO_COMUM')."""
+
+    def dependency(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
         if user.role not in allowed_roles:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Acesso negado.")
-        return user
-    return _checker
-
-
-def require_org_roles(*allowed_org_roles: str) -> Callable:
-    """RBAC organizacional (ORG_ADMIN / RECORDER / VIEWER - ADR-018)."""
-    def _checker(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
-        if user.org_role not in allowed_org_roles:
             raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Papel organizacional '{user.org_role}' sem permissão para esta ação.",
+                status.HTTP_403_FORBIDDEN, "Você não tem permissão para acessar este recurso."
             )
         return user
-    return _checker
+
+    return dependency
+
+
+def require_org_roles(*allowed_org_roles: str) -> Callable[..., AuthenticatedUser]:
+    """RBAC organizacional (ADR-018): 'ORG_ADMIN', 'RECORDER', 'VIEWER'."""
+
+    def dependency(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+        if user.org_role not in allowed_org_roles:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                f"Papel organizacional '{user.org_role}' sem permissão para esta ação.",
+            )
+        return user
+
+    return dependency

@@ -33,7 +33,7 @@ class EventHandlerRegistry:
         self._handlers[event_type] = handler
 
     def dispatch(self, payload: dict) -> None:
-        event_type = payload.get("eventType") or payload.get("event_type")
+        event_type = payload.get("eventType") or payload.get("event_type") or payload.get("event")
         handler = self._handlers.get(event_type) if event_type else self._default_handler
         if handler is None:
             handler = self._default_handler

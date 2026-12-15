@@ -379,6 +379,8 @@ def capture_screenshot(
         os.getenv("EVENTS_QUEUE") or os.getenv("EVIDENCE_PROCESSING_QUEUE", "veridt_events_queue"),
         {
             "event": "screenshot_captured",
+            "eventType": "screenshot_captured",
+            "event_type": "screenshot_captured",
             "recordId": record_id,
             "record_id": record_id,
             "organizationId": org_id,
@@ -465,6 +467,8 @@ def finish_video(
         os.getenv("EVENTS_QUEUE") or os.getenv("EVIDENCE_PROCESSING_QUEUE", "veridt_events_queue"),
         {
             "event": "capture_finished",
+            "eventType": "capture_finished",
+            "event_type": "capture_finished",
             "recordId": record_id,
             "record_id": record_id,
             "organizationId": org_id,

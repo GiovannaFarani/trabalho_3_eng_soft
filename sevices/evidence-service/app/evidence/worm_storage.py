@@ -43,13 +43,26 @@ class S3WormStorageAdapter(IWormStorageAdapter):
     ) -> None:
         self._retention_days = retention_days
         self._presigned_ttl = presigned_ttl
+        config_kwargs = {
+            "signature_version": "s3v4",
+            "s3": {"addressing_style": "path"},
+        }
+        try:
+            s3_config = Config(
+                **config_kwargs,
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            )
+        except TypeError:
+            s3_config = Config(**config_kwargs)
+
         self._client = boto3.client(
             "s3",
             endpoint_url=endpoint_url,
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,
             region_name=region_name,
-            config=Config(signature_version="s3v4"),
+            config=s3_config,
         )
 
     def download_bytes(self, bucket: str, key: str) -> bytes:

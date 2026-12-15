@@ -44,29 +44,61 @@
 	let isFinishing = $state(false);
 	let isInteracting = $state(false);
 	let elapsedSeconds = $state(0);
-	let livePreviewUrl = $state<string | null>(null);
+	let hasLiveFrame = $state(false);
+	let streamMode = $state<'idle' | 'connecting' | 'ws' | 'http'>('idle');
 	let currentBrowserUrl = $state<string>('');
+	let addressBarValue = $state<string>('');
+	let canvasEl = $state<HTMLCanvasElement | null>(null);
 	let activeSocket: WebSocket | null = null;
+	let previewPaused = false;
 
-	function updatePreviewBlob(blob: Blob) {
-		const nextUrl = URL.createObjectURL(blob);
-		if (livePreviewUrl) {
-			URL.revokeObjectURL(livePreviewUrl);
+	async function drawPreviewBlob(rawBlob: Blob) {
+		const jpegBlob = rawBlob.type ? rawBlob : new Blob([rawBlob], { type: 'image/jpeg' });
+		hasLiveFrame = true;
+		const targetCanvas = canvasEl;
+		if (!targetCanvas) return;
+		const ctx = targetCanvas.getContext('2d');
+		if (!ctx) return;
+
+		if (typeof createImageBitmap === 'function') {
+			try {
+				const bitmap = await createImageBitmap(jpegBlob);
+				ctx.drawImage(bitmap, 0, 0, targetCanvas.width, targetCanvas.height);
+				bitmap.close();
+				return;
+			} catch {
+				// Fall through to Image() decoder
+			}
 		}
-		livePreviewUrl = nextUrl;
+
+		const objectUrl = URL.createObjectURL(jpegBlob);
+		try {
+			await new Promise<void>((resolveImg, rejectImg) => {
+				const img = new Image();
+				img.onload = () => {
+					ctx.drawImage(img, 0, 0, targetCanvas.width, targetCanvas.height);
+					resolveImg();
+				};
+				img.onerror = () => rejectImg(new Error('Falha ao decodificar frame JPEG'));
+				img.src = objectUrl;
+			});
+		} finally {
+			URL.revokeObjectURL(objectUrl);
+		}
 	}
 
 	async function fetchLivePreviewFrame(recordId: string) {
+		if (previewPaused) return;
 		try {
 			const response = await captureViewportClient.getPreviewFrame(recordId);
-			updatePreviewBlob(response.data.blob);
+			await drawPreviewBlob(response.data.blob);
 		} catch {
-			// Preview unavailable (e.g. mock mode) — keep existing fallback UI
+			// Preview temporarily unavailable (e.g. during screenshot/mock mode)
 		}
 	}
 
 	async function sendInteraction(payload: Parameters<typeof captureViewportClient.interact>[1]) {
-		if (!activeSession) return;
+		if (!activeSession || isFinishing) return;
 		if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
 			activeSocket.send(JSON.stringify(payload));
 			return;
@@ -77,6 +109,7 @@
 			const response = await captureViewportClient.interact(activeSession.recordId, payload);
 			if (response.data.currentUrl) {
 				currentBrowserUrl = response.data.currentUrl;
+				addressBarValue = response.data.currentUrl;
 			}
 			await fetchLivePreviewFrame(activeSession.recordId);
 		} catch (error) {
@@ -89,8 +122,9 @@
 	}
 
 	function handleViewportClick(event: MouseEvent) {
-		const target = event.currentTarget as HTMLImageElement | null;
-		if (!target || !activeSession) return;
+		const target = event.currentTarget as HTMLCanvasElement | null;
+		if (!target || !activeSession || isFinishing) return;
+		target.focus();
 		const rect = target.getBoundingClientRect();
 		if (rect.width <= 0 || rect.height <= 0) return;
 		const x = Math.round(((event.clientX - rect.left) / rect.width) * 1280);
@@ -99,39 +133,83 @@
 	}
 
 	function handleViewportWheel(event: WheelEvent) {
-		if (!activeSession) return;
+		if (!activeSession || isFinishing) return;
 		event.preventDefault();
 		void sendInteraction({ action: 'scroll', delta_y: event.deltaY });
+	}
+
+	function handleViewportKeydown(event: KeyboardEvent) {
+		if (!activeSession || isFinishing) return;
+		const specialKeys = new Set([
+			'Enter',
+			'Backspace',
+			'Tab',
+			'Escape',
+			'ArrowUp',
+			'ArrowDown',
+			'ArrowLeft',
+			'ArrowRight',
+			'Delete',
+			'Home',
+			'End',
+			'PageUp',
+			'PageDown'
+		]);
+		if (specialKeys.has(event.key)) {
+			event.preventDefault();
+			void sendInteraction({ action: 'press', key: event.key });
+			return;
+		}
+		if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+			event.preventDefault();
+			void sendInteraction({ action: 'type', text: event.key });
+		}
+	}
+
+	function handleAddressBarSubmit(event: SubmitEvent) {
+		event.preventDefault();
+		if (!activeSession || isFinishing) return;
+		let nextUrl = addressBarValue.trim();
+		if (!nextUrl) return;
+		if (!/^https?:\/\//i.test(nextUrl)) {
+			nextUrl = `https://${nextUrl}`;
+		}
+		addressBarValue = nextUrl;
+		void sendInteraction({ action: 'navigate', url: nextUrl });
 	}
 
 	$effect(() => {
 		const session = activeSession;
 		if (!session) {
-			if (livePreviewUrl) {
-				URL.revokeObjectURL(livePreviewUrl);
-				livePreviewUrl = null;
-			}
+			hasLiveFrame = false;
+			streamMode = 'idle';
 			currentBrowserUrl = '';
+			addressBarValue = '';
+			previewPaused = false;
 			return;
 		}
 
 		currentBrowserUrl = session.targetUrl;
+		addressBarValue = session.targetUrl;
+		hasLiveFrame = false;
+		previewPaused = false;
 		let cancelled = false;
 		let timeoutId: ReturnType<typeof setTimeout> | null = null;
 		let fallbackStarted = false;
 
 		const startHttpFallback = () => {
-			if (fallbackStarted || cancelled) return;
+			if (fallbackStarted || cancelled || previewPaused) return;
 			fallbackStarted = true;
+			streamMode = 'http';
 			const poll = async () => {
-				if (cancelled) return;
+				if (cancelled || previewPaused) return;
 				if (typeof document === 'undefined' || !document.hidden) {
 					await fetchLivePreviewFrame(session.recordId);
 				}
-				if (!cancelled) {
+				if (!cancelled && !previewPaused) {
 					timeoutId = setTimeout(() => {
 						void poll();
-					}, 700);
+					}, 650);
 				}
 			};
 			void poll();
@@ -139,14 +217,21 @@
 
 		const wsUrl = captureViewportClient.getStreamWebSocketUrl(session.recordId);
 		if (wsUrl && typeof WebSocket !== 'undefined') {
+			streamMode = 'connecting';
 			const ws = new WebSocket(wsUrl);
 			ws.binaryType = 'blob';
 			activeSocket = ws;
 
+			ws.onopen = () => {
+				if (!cancelled) {
+					streamMode = 'ws';
+				}
+			};
+
 			ws.onmessage = (event) => {
-				if (cancelled) return;
+				if (cancelled || previewPaused) return;
 				if (event.data instanceof Blob) {
-					updatePreviewBlob(event.data);
+					void drawPreviewBlob(event.data);
 					return;
 				}
 				if (typeof event.data === 'string') {
@@ -158,6 +243,7 @@
 						};
 						if (msg.type === 'url' && msg.current_url) {
 							currentBrowserUrl = msg.current_url;
+							addressBarValue = msg.current_url;
 						} else if (msg.type === 'error' && msg.detail) {
 							actionError = msg.detail;
 						}
@@ -168,7 +254,7 @@
 			};
 
 			ws.onerror = () => {
-				if (!cancelled) {
+				if (!cancelled && !previewPaused) {
 					startHttpFallback();
 				}
 			};
@@ -177,7 +263,7 @@
 				if (activeSocket === ws) {
 					activeSocket = null;
 				}
-				if (!cancelled) {
+				if (!cancelled && !previewPaused) {
 					startHttpFallback();
 				}
 			};
@@ -322,14 +408,26 @@
 
 	async function handleFinishCapture() {
 		if (!activeSession || isFinishing) return;
+		const recordId = activeSession.recordId;
 		actionError = null;
 		isFinishing = true;
+		previewPaused = true;
+
+		if (activeSocket) {
+			try {
+				activeSocket.close();
+			} catch {
+				// ignore socket close errors
+			}
+			activeSocket = null;
+		}
 
 		try {
-			await captureSessionClient.finishCapture(activeSession.recordId);
+			await captureSessionClient.finishCapture(recordId);
 			activeSession = null;
 			await goto(resolve('/(workspace)/records'));
 		} catch (error) {
+			previewPaused = false;
 			actionError =
 				error instanceof ApiError
 					? error.message
@@ -512,68 +610,93 @@
 				</button>
 			</div>
 
-			<div
+			<form
+				onsubmit={handleAddressBarSubmit}
 				class="flex h-7.5 min-w-0 flex-1 flex-row items-center gap-2 rounded-md border border-card-border bg-white px-3"
 			>
 				<LockKeyhole class="size-3 shrink-0 text-on-white-tertiary" />
-				<span class="truncate text-[11px] text-on-white-secondary">
-					{currentBrowserUrl || activeSession?.targetUrl || targetUrl || 'https://'}
-				</span>
-			</div>
+				{#if activeSession}
+					<input
+						type="text"
+						bind:value={addressBarValue}
+						disabled={isFinishing}
+						aria-label="Endereço do navegador remoto"
+						class="w-full min-w-0 bg-transparent text-[11px] text-on-white-secondary outline-none"
+					/>
+				{:else}
+					<span class="truncate text-[11px] text-on-white-secondary">
+						{targetUrl || 'https://'}
+					</span>
+				{/if}
+			</form>
 
-			<span class="shrink-0 font-mono text-[10px] text-on-white-tertiary">1280 × 720</span>
+			<div class="flex shrink-0 flex-row items-center gap-2">
+				{#if activeSession}
+					<span
+						class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium {streamMode === 'ws'
+							? 'bg-emerald-50 text-status-success'
+							: streamMode === 'http'
+								? 'bg-amber-50 text-amber-700'
+								: 'bg-surface-canvas text-on-white-tertiary'}"
+					>
+						<span
+							class="size-1.5 rounded-full {streamMode === 'ws'
+								? 'bg-status-success'
+								: streamMode === 'http'
+									? 'bg-amber-500'
+									: 'animate-pulse bg-on-white-tertiary'}"
+						></span>
+						{streamMode === 'ws'
+							? 'Ao vivo (WS)'
+							: streamMode === 'http'
+								? 'Ao vivo (HTTP)'
+								: 'Conectando...'}
+					</span>
+				{/if}
+				<span class="font-mono text-[10px] text-on-white-tertiary">1280 × 720</span>
+			</div>
 		</div>
 
 		<!-- Viewport -->
 		<div
 			class="flex min-h-96 flex-col items-center justify-center bg-surface-subtle/60 p-6 text-center"
 		>
-			{#if activeSession && livePreviewUrl}
-				<div class="flex w-full max-w-5xl flex-col gap-2">
-					<!-- svelte-ignore a11y_click_events_have_key_events -->
-					<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-					<img
-						src={livePreviewUrl}
-						alt="Visualização ao vivo do navegador headless"
-						draggable="false"
-						onclick={handleViewportClick}
-						onwheel={handleViewportWheel}
-						oncontextmenu={(event) => event.preventDefault()}
-						class="w-full cursor-pointer rounded-lg border border-card-border bg-white object-contain shadow-xs select-none"
-					/>
-					<p class="text-[11px] text-on-white-tertiary">
-						Clique ou role sobre a página para interagir com o navegador headless em tempo real.
-					</p>
-				</div>
-			{:else if safeLatestScreenshotUrl && latestScreenshot}
-				<div class="flex w-full max-w-4xl flex-col gap-3">
-					<img
-						src={safeLatestScreenshotUrl}
-						alt="Última captura da sessão em andamento"
-						class="max-h-115 w-full rounded-lg border border-card-border bg-white object-contain"
-					/>
-					<p class="font-mono text-[10px] text-on-white-tertiary">
-						SHA-256 na origem: {latestScreenshot.sha256}
-					</p>
-				</div>
-			{:else if activeSession}
-				<div class="flex max-w-lg flex-col items-center gap-3">
-					<div
-						class="flex size-12 items-center justify-center rounded-full bg-status-processing-bg text-status-processing"
-					>
-						<Container class="size-6" />
+			{#if activeSession}
+				<div class="relative flex w-full max-w-5xl flex-col gap-2">
+					<div class="relative w-full overflow-hidden rounded-lg border border-card-border bg-white shadow-xs">
+						<canvas
+							bind:this={canvasEl}
+							width="1280"
+							height="720"
+							tabindex="0"
+							aria-label="Visualização ao vivo do navegador headless"
+							onclick={handleViewportClick}
+							onwheel={handleViewportWheel}
+							onkeydown={handleViewportKeydown}
+							oncontextmenu={(event) => event.preventDefault()}
+							class="block aspect-video w-full cursor-pointer bg-white outline-none focus:ring-2 focus:ring-veridt-blue/30 select-none"
+						></canvas>
+						{#if !hasLiveFrame}
+							<div
+								class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface-subtle/90 p-6 text-center"
+							>
+								<LoaderCircle class="size-7 animate-spin text-status-processing" />
+								<p class="text-sm font-semibold text-on-white-main">
+									Conectando ao navegador headless isolado...
+								</p>
+								<p class="max-w-md text-xs leading-[160%] text-on-white-secondary">
+									A sessão <span class="font-mono">{activeSession.recordId}</span> está gravando vídeo
+									em sandbox para <span class="font-mono">{currentBrowserUrl || activeSession.targetUrl}</span>.
+								</p>
+							</div>
+						{/if}
 					</div>
-					<p class="text-sm font-semibold text-on-white-main">
-						Navegador headless isolado em gravação
-					</p>
-					<p class="text-xs leading-[160%] text-on-white-secondary">
-						A sessão <span class="font-mono">{activeSession.recordId}</span> está gravando vídeo em
-						sandbox para <span class="font-mono">{activeSession.targetUrl}</span>. Use os botões
-						abaixo para capturar telas (SHA-256 imediato) ou concluir o vídeo.
+					<p class="text-[11px] text-on-white-tertiary">
+						Clique na página para interagir e digitar, role para navegar ou edite a URL acima.
 					</p>
 					{#if latestScreenshot}
 						<div
-							class="mt-1 flex w-full flex-col gap-1 rounded-lg border border-shield-green-light bg-emerald-50 px-4 py-3 text-left"
+							class="flex w-full flex-col gap-1 rounded-lg border border-shield-green-light bg-emerald-50 px-4 py-2.5 text-left"
 						>
 							<p class="text-[11px] font-semibold text-status-success">
 								Último screenshot preservado:
@@ -586,6 +709,17 @@
 							{/if}
 						</div>
 					{/if}
+				</div>
+			{:else if safeLatestScreenshotUrl && latestScreenshot}
+				<div class="flex w-full max-w-4xl flex-col gap-3">
+					<img
+						src={safeLatestScreenshotUrl}
+						alt="Última captura da sessão em andamento"
+						class="max-h-115 w-full rounded-lg border border-card-border bg-white object-contain"
+					/>
+					<p class="font-mono text-[10px] text-on-white-tertiary">
+						SHA-256 na origem: {latestScreenshot.sha256}
+					</p>
 				</div>
 			{:else}
 				<div class="flex max-w-md flex-col items-center gap-3">

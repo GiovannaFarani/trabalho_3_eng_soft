@@ -26,6 +26,7 @@ services:
       - "5433:5433"
     volumes:
       - ./database/init_dedicated.sql:/docker-entrypoint-initdb.d/01_init_dedicated.sql
+      - ./database/seed_dedicated.sql:/docker-entrypoint-initdb.d/02_seed_dedicated.sql
       - postgres_dedicated_data:/var/lib/postgresql/data
 
   rabbitmq:

@@ -3,7 +3,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 -- =========================================================================
 -- 1. IDENTIDADE E ACESSO (REQ 01-04, Apêndice A, Decisão D1, ADR-005)
 -- =========================================================================
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     nome_completo VARCHAR(150) NOT NULL,
     email VARCHAR(150) UNIQUE NOT NULL,
@@ -15,12 +15,12 @@ CREATE TABLE users (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE revoked_tokens (
+CREATE TABLE IF NOT EXISTS revoked_tokens (
     token TEXT PRIMARY KEY,
     expires_at TIMESTAMP NOT NULL
 );
 
-CREATE TABLE password_resets (
+CREATE TABLE IF NOT EXISTS password_resets (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES users(id) ON DELETE CASCADE,
     reset_token VARCHAR(100) UNIQUE NOT NULL,
@@ -31,7 +31,7 @@ CREATE TABLE password_resets (
 -- =========================================================================
 -- 2. ORGANIZAÇÕES E MULTI-TENANCY HÍBRIDO (ADR-017 e ADR-018)
 -- =========================================================================
-CREATE TABLE organizations (
+CREATE TABLE IF NOT EXISTS organizations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     nome VARCHAR(150) NOT NULL,
     tipo VARCHAR(30) NOT NULL CHECK (tipo IN ('PESSOAL', 'ESCRITORIO', 'INSTITUICAO_PUBLICA')),
@@ -41,7 +41,7 @@ CREATE TABLE organizations (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE organization_memberships (
+CREATE TABLE IF NOT EXISTS organization_memberships (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -53,7 +53,7 @@ CREATE TABLE organization_memberships (
 -- =========================================================================
 -- 3. CRÉDITOS, PACOTES E FATURAMENTO (REQ 05-07, D2, ADR-012/015/018)
 -- =========================================================================
-CREATE TABLE credit_packages (
+CREATE TABLE IF NOT EXISTS credit_packages (
     id VARCHAR(30) PRIMARY KEY,
     nome VARCHAR(100) NOT NULL,
     quantidade_creditos INTEGER NOT NULL CHECK (quantidade_creditos > 0),
@@ -62,13 +62,13 @@ CREATE TABLE credit_packages (
     descricao_beneficios TEXT NOT NULL
 );
 
-CREATE TABLE credit_wallets (
+CREATE TABLE IF NOT EXISTS credit_wallets (
     organization_id UUID PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
     saldo INTEGER NOT NULL DEFAULT 0 CHECK (saldo >= 0),
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE credit_ledger (
+CREATE TABLE IF NOT EXISTS credit_ledger (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     actor_user_id UUID NOT NULL REFERENCES users(id),
@@ -78,7 +78,7 @@ CREATE TABLE credit_ledger (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE orders (
+CREATE TABLE IF NOT EXISTS orders (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     actor_user_id UUID NOT NULL REFERENCES users(id),
@@ -108,7 +108,7 @@ CREATE TABLE orders (
 -- =========================================================================
 -- 4. REGISTROS, ARTEFATOS E VALIDADE JURÍDICA (REQ 08-15, ADR-006/012/020)
 -- =========================================================================
-CREATE TABLE records (
+CREATE TABLE IF NOT EXISTS records (
     id VARCHAR(20) PRIMARY KEY,
     organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     created_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -129,7 +129,7 @@ CREATE TABLE records (
     correlation_id VARCHAR(100)
 );
 
-CREATE TABLE record_artifacts (
+CREATE TABLE IF NOT EXISTS record_artifacts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     record_id VARCHAR(20) NOT NULL REFERENCES records(id) ON DELETE CASCADE,
     tipo VARCHAR(20) NOT NULL CHECK (tipo IN ('SCREENSHOT', 'VIDEO', 'RELATORIO_PDF', 'PACOTE_ZIP')),
@@ -141,17 +141,35 @@ CREATE TABLE record_artifacts (
 );
 
 -- =========================================================================
--- 5. ROW-LEVEL SECURITY (RLS) PARA DEFESA EM PROFUNDIDADE (ADR-017)
+-- 5. ÍNDICES DE CONSULTA MULTI-TENANT
+-- =========================================================================
+CREATE INDEX IF NOT EXISTS idx_memberships_user_id
+    ON organization_memberships (user_id);
+
+CREATE INDEX IF NOT EXISTS idx_records_org_started_at
+    ON records (organization_id, data_hora_inicio DESC);
+
+CREATE INDEX IF NOT EXISTS idx_record_artifacts_record_id
+    ON record_artifacts (record_id);
+
+CREATE INDEX IF NOT EXISTS idx_credit_ledger_org_created_at
+    ON credit_ledger (organization_id, created_at DESC);
+
+-- =========================================================================
+-- 6. ROW-LEVEL SECURITY (RLS) PARA DEFESA EM PROFUNDIDADE (ADR-017)
 -- =========================================================================
 ALTER TABLE records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE credit_wallets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE credit_ledger ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS tenant_isolation_records ON records;
 CREATE POLICY tenant_isolation_records ON records
     USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
 
+DROP POLICY IF EXISTS tenant_isolation_wallets ON credit_wallets;
 CREATE POLICY tenant_isolation_wallets ON credit_wallets
     USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
 
+DROP POLICY IF EXISTS tenant_isolation_ledger ON credit_ledger;
 CREATE POLICY tenant_isolation_ledger ON credit_ledger
     USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);

@@ -1,13 +1,13 @@
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
 -- Tabelas de domínio no banco físico dedicado (DEDICATED_SILO - ADR-017)
-CREATE TABLE credit_wallets (
+CREATE TABLE IF NOT EXISTS credit_wallets (
     organization_id UUID PRIMARY KEY,
     saldo INTEGER NOT NULL DEFAULT 0 CHECK (saldo >= 0),
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE credit_ledger (
+CREATE TABLE IF NOT EXISTS credit_ledger (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id UUID NOT NULL,
     actor_user_id UUID NOT NULL,
@@ -17,7 +17,7 @@ CREATE TABLE credit_ledger (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE records (
+CREATE TABLE IF NOT EXISTS records (
     id VARCHAR(20) PRIMARY KEY,
     organization_id UUID NOT NULL,
     created_by_user_id UUID NOT NULL,
@@ -38,7 +38,7 @@ CREATE TABLE records (
     correlation_id VARCHAR(100)
 );
 
-CREATE TABLE record_artifacts (
+CREATE TABLE IF NOT EXISTS record_artifacts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     record_id VARCHAR(20) NOT NULL REFERENCES records(id) ON DELETE CASCADE,
     tipo VARCHAR(20) NOT NULL CHECK (tipo IN ('SCREENSHOT', 'VIDEO', 'RELATORIO_PDF', 'PACOTE_ZIP')),
@@ -48,3 +48,12 @@ CREATE TABLE record_artifacts (
     storage_key VARCHAR(300) NOT NULL,
     captured_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_dedicated_records_org_started_at
+    ON records (organization_id, data_hora_inicio DESC);
+
+CREATE INDEX IF NOT EXISTS idx_dedicated_record_artifacts_record_id
+    ON record_artifacts (record_id);
+
+CREATE INDEX IF NOT EXISTS idx_dedicated_credit_ledger_org_created_at
+    ON credit_ledger (organization_id, created_at DESC);

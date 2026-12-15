@@ -10,8 +10,10 @@ from app.services.auth_service import AuthService
 from tests.fakes import (
     FakeBlacklist,
     FakeHasher,
+    FakeOrganizationRepository,
     FakeRevokedTokens,
     FakeUserRepository,
+    FakeWalletRepository,
     fake_transaction,
 )
 
@@ -31,9 +33,14 @@ ADVOGADO = {
 @pytest.fixture
 def client():
     blacklist = FakeBlacklist()
+    users = FakeUserRepository()
+    orgs = FakeOrganizationRepository(users)
+    wallets = FakeWalletRepository()
     svc = AuthService(
-        FakeUserRepository(), FakeRevokedTokens(blacklist), FakeHasher(),
+        users, FakeRevokedTokens(blacklist), FakeHasher(),
         JwtTokenIssuer(SECRET, "HS256", 60), fake_transaction,
+        organizations=orgs, wallets=wallets,
+        tenant_transaction=wallets.locked_tenant_transaction,
     )
     verifier = auth.TokenVerifier(SECRET, "HS256", blacklist)
     app = create_app()
@@ -52,6 +59,8 @@ def test_register_lawyer_returns_201_without_password_hash(client):
     assert r.status_code == 201
     body = r.json()
     assert body["tipo_perfil"] == "ADVOGADO" and body["numero_oab"] == "45.678 / BA"
+    assert body["org_id"] and body["org_role"] == "ORG_ADMIN"
+    assert body["tenant_mode"] == "SHARED_POOL" and body["credit_balance"] == 0
     assert "senha" not in body and "senha_hash" not in body
 
 

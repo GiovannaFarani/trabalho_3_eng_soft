@@ -1,5 +1,6 @@
 """Autenticação JWT + Blacklist + RBAC (ADR-005, ADR-010 e ADR-018)."""
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 import jwt
@@ -21,6 +22,7 @@ class AuthenticatedUser:
     oab: Optional[str]
     org_id: Optional[str] = None
     org_role: str = "VIEWER"
+    tenant_mode: str = "SHARED_POOL"
 
 
 class AuthenticationError(Exception):
@@ -54,14 +56,28 @@ class TokenVerifier:
         role = claims.get("role")
         if not role:
             raise AuthenticationError("Token inválido.")
+
+        user_id = str(claims["sub"])
+        org_id = claims.get("org_id")
+        if org_id:
+            raw_iat = claims.get("iat")
+            issued_at = (
+                datetime.fromtimestamp(raw_iat, tz=timezone.utc).replace(tzinfo=None)
+                if isinstance(raw_iat, (int, float))
+                else None
+            )
+            if self._blacklist.is_revoked_for_user_org(user_id, str(org_id), issued_at):
+                raise AuthenticationError("Sessão encerrada. Faça login novamente")
+
         return AuthenticatedUser(
-            id=str(claims["sub"]),
+            id=user_id,
             nome=claims.get("nome"),
             email=claims.get("email"),
             role=role,
             oab=claims.get("oab"),
-            org_id=claims.get("org_id"),
+            org_id=str(org_id) if org_id else None,
             org_role=claims.get("org_role", "VIEWER"),
+            tenant_mode=claims.get("tenant_mode", "SHARED_POOL"),
         )
 
 

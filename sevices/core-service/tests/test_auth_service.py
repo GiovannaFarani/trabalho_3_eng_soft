@@ -19,8 +19,10 @@ from app.services.auth_service import AuthService, RegisterCommand
 from tests.fakes import (
     FakeBlacklist,
     FakeHasher,
+    FakeOrganizationRepository,
     FakeRevokedTokens,
     FakeUserRepository,
+    FakeWalletRepository,
     fake_transaction,
 )
 
@@ -41,21 +43,43 @@ ADVOGADO = RegisterCommand(
 @pytest.fixture
 def ctx():
     users, blacklist = FakeUserRepository(), FakeBlacklist()
+    orgs = FakeOrganizationRepository(users)
+    wallets = FakeWalletRepository()
     revoked = FakeRevokedTokens(blacklist)
     issuer = JwtTokenIssuer(SECRET, "HS256", 60, clock=lambda: NOW)
-    svc = AuthService(users, revoked, FakeHasher(), issuer, fake_transaction)
-    return svc, users, revoked
+    svc = AuthService(
+        users,
+        revoked,
+        FakeHasher(),
+        issuer,
+        fake_transaction,
+        organizations=orgs,
+        wallets=wallets,
+        tenant_transaction=wallets.locked_tenant_transaction,
+    )
+    return svc, users, revoked, orgs, wallets
 
 
 # ------------------------------------------------------------------ REQ 01
 def test_register_lawyer_hashes_password_and_normalizes_fields(ctx):
-    svc, _, _ = ctx
+    svc, _, _, orgs, wallets = ctx
     user = svc.register(ADVOGADO)
     assert user.email == "maria@exemplo.com.br"
     assert user.senha_hash == "h:Senha@123"
     assert user.cpf == "123.456.789-09"
     assert user.numero_oab == "12.345 / BA"
     assert user.tipo_perfil == "ADVOGADO"
+    # ADR-018: organização pessoal + vínculo ORG_ADMIN + carteira com saldo zero
+    assert user.org_id is not None
+    assert user.org_role == "ORG_ADMIN"
+    assert user.tenant_mode == "SHARED_POOL"
+    assert user.credit_balance == 0
+    org = orgs.find_by_id(None, user.org_id)
+    assert org is not None and org.tipo == "PESSOAL" and org.tenancy_mode == "SHARED_POOL"
+    member = orgs.find_member(None, user.org_id, user.id)
+    assert member is not None and member.org_role == "ORG_ADMIN"
+    wallet = wallets.get_wallet(None, user.org_id)
+    assert wallet is not None and wallet.saldo == 0
 
 
 def test_register_requires_terms(ctx):
@@ -115,8 +139,14 @@ def test_login_issues_jwt_with_expected_claims_and_1h_expiry(ctx):
     assert claims["email"] == "maria@exemplo.com.br"
     assert claims["role"] == "ADVOGADO"
     assert claims["oab"] == "12.345 / BA"
+    # ADR-005 / ADR-018: JWT enriquecido com org_id, org_role e tenant_mode
+    assert claims["org_id"] == created.org_id
+    assert claims["org_role"] == "ORG_ADMIN"
+    assert claims["tenant_mode"] == "SHARED_POOL"
+    assert claims["credit_balance"] == 0
     assert claims["exp"] - int(NOW.timestamp()) == 3600
     assert result.user.id == created.id
+    assert result.user.org_id == created.org_id
 
 
 @pytest.mark.parametrize("email,senha", [
@@ -133,7 +163,7 @@ def test_login_wrong_password_or_unknown_email_gives_same_error(ctx, email, senh
 
 # ------------------------------------------------------------------ REQ 04
 def test_logout_revokes_token_until_its_expiration(ctx):
-    svc, _, revoked = ctx
+    svc, _, revoked, _, _ = ctx
     svc.register(ADVOGADO)
     token = svc.login("maria@exemplo.com.br", "Senha@123").token
     svc.logout(token, "qualquer")

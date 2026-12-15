@@ -222,6 +222,7 @@ def interact_capture(
     except CaptureSessionError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except Exception as exc:
+        logger.exception("Error interacting with capture session %s (action=%s)", record_id, body.action)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Falha ao interagir com a página: {exc}") from exc
 
     return {"record_id": record_id, "current_url": current_url}
@@ -426,6 +427,7 @@ def finish_video(
     try:
         artifact = engine.finish_video_recording(record_id, org_id, rec["url_alvo"], duration)
     except Exception as exc:
+        logger.exception("Error finishing video recording for session %s", record_id)
         engine.abort_session(record_id)
         # Transação compensatória de estorno (ADR-012)
         with db.transaction(organization_id=org_id) as cur:

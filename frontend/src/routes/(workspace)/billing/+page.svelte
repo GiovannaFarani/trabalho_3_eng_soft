@@ -679,12 +679,9 @@
 						{#if safeMercadoPagoUrl}
 							<div class="flex flex-row flex-wrap items-center gap-3">
 								<Button
-									type="button"
-									onclick={() => {
-										if (safeMercadoPagoUrl && typeof window !== 'undefined') {
-											window.open(safeMercadoPagoUrl, '_blank', 'noopener,noreferrer');
-										}
-									}}
+									href={safeMercadoPagoUrl}
+									target="_blank"
+									rel="noopener noreferrer"
 								>
 									<span>Ir para Mercado Pago</span>
 									<ExternalLink class="size-4" />

@@ -13,6 +13,11 @@ services:
       - ./database/init.sql:/docker-entrypoint-initdb.d/01_init.sql
       - ./database/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U veridt -d veridt_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   postgres_dedicated:
     image: postgres:15
@@ -28,6 +33,11 @@ services:
       - ./database/init_dedicated.sql:/docker-entrypoint-initdb.d/01_init_dedicated.sql
       - ./database/seed_dedicated.sql:/docker-entrypoint-initdb.d/02_seed_dedicated.sql
       - postgres_dedicated_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U veridt -d veridt_dedicated"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   rabbitmq:
     image: rabbitmq:3-management
@@ -39,6 +49,11 @@ services:
     environment:
       RABBITMQ_DEFAULT_USER: veridt
       RABBITMQ_DEFAULT_PASS: veridt_password
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
 
   minio:
     image: minio/minio:latest
@@ -66,6 +81,128 @@ services:
       mc mb --with-lock --ignore-existing local/veridt-evidences;
       exit 0;
       "
+
+  core-service:
+    build:
+      context: ./sevices/core-service
+    container_name: veridt_core_service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres_dedicated:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      - "3001:3001"
+    environment:
+      SERVICE_NAME: core-service
+      PORT: "3001"
+      DATABASE_URL: postgresql://veridt:veridt_password@postgres:5432/veridt_db
+      DEDICATED_DATABASE_URL: postgresql://veridt:veridt_password@postgres_dedicated:5432/veridt_dedicated
+      DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-SAAS}
+      BILLING_GATEWAY_ENABLED: ${BILLING_GATEWAY_ENABLED:-true}
+      JWT_SECRET: ${JWT_SECRET:-troque-este-segredo-por-um-valor-longo-e-aleatorio-32+}
+      JWT_ALGORITHM: HS256
+      JWT_EXPIRES_MINUTES: "60"
+      RABBITMQ_URL: amqp://veridt:veridt_password@rabbitmq:5672/
+      PASSWORD_RECOVERY_QUEUE: password_recovery_queue
+      EVENTS_QUEUE: veridt_events_queue
+      RESET_TOKEN_TTL_MINUTES: "15"
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-ab260596ac215105336603c5353aac1f8cc55281b7eb5d14fee1014d595eb2e8}
+      VERIDT_PIX_KEY: ${VERIDT_PIX_KEY:-pix@veridt.com.br}
+      MERCADO_PAGO_ACCESS_TOKEN: ${MERCADO_PAGO_ACCESS_TOKEN:-}
+      MERCADO_PAGO_API_BASE_URL: https://api.mercadopago.com
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:5173}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+
+  evidence-service:
+    build:
+      context: ./sevices/evidence-service
+    container_name: veridt_evidence_service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres_dedicated:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio_init:
+        condition: service_completed_successfully
+    ports:
+      - "3002:3002"
+    environment:
+      SERVICE_NAME: evidence-service
+      PORT: "3002"
+      DATABASE_URL: postgresql://veridt:veridt_password@postgres:5432/veridt_db
+      DEDICATED_SILO_URLS: '{"silo_dedicated":"postgresql://veridt:veridt_password@postgres_dedicated:5432/veridt_dedicated"}'
+      JWT_SECRET: ${JWT_SECRET:-troque-este-segredo-por-um-valor-longo-e-aleatorio-32+}
+      JWT_ALGORITHM: HS256
+      RABBITMQ_URL: amqp://veridt:veridt_password@rabbitmq:5672/
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_ACCESS_KEY: veridt_minio
+      S3_SECRET_KEY: veridt_minio_password
+      S3_REGION: us-east-1
+      S3_BUCKET_SHARED: veridt-evidences
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:5173}
+      FRONTEND_RESET_URL: ${FRONTEND_RESET_URL:-http://localhost:5173/reset-password}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+
+  capture-engine:
+    build:
+      context: ./sevices/capture-engine
+    container_name: veridt_capture_engine
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres_dedicated:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio_init:
+        condition: service_completed_successfully
+    ports:
+      - "3003:3003"
+    environment:
+      SERVICE_NAME: capture-engine
+      PORT: "3003"
+      DATABASE_URL: postgresql://veridt:veridt_password@postgres:5432/veridt_db
+      DEDICATED_DATABASE_URL: postgresql://veridt:veridt_password@postgres_dedicated:5432/veridt_dedicated
+      JWT_SECRET: ${JWT_SECRET:-troque-este-segredo-por-um-valor-longo-e-aleatorio-32+}
+      JWT_ALGORITHM: HS256
+      RABBITMQ_URL: amqp://veridt:veridt_password@rabbitmq:5672/
+      EVENTS_QUEUE: veridt_events_queue
+      EVIDENCE_PROCESSING_QUEUE: veridt_events_queue
+      CAPTURE_ENGINE_MODE: ${CAPTURE_ENGINE_MODE:-playwright}
+      MAX_CONCURRENT_SESSIONS: ${MAX_CONCURRENT_SESSIONS:-2}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-600}
+      ALLOW_PRIVATE_CAPTURE_URLS: ${ALLOW_PRIVATE_CAPTURE_URLS:-false}
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_ACCESS_KEY: veridt_minio
+      S3_SECRET_KEY: veridt_minio_password
+      S3_BUCKET: veridt-evidences
+      S3_REGION: us-east-1
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: veridt_frontend
+    restart: unless-stopped
+    depends_on:
+      - core-service
+      - evidence-service
+      - capture-engine
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_CORE_SERVICE_URL: ${VITE_CORE_SERVICE_URL:-http://localhost:3001}
+      VITE_EVIDENCE_SERVICE_URL: ${VITE_EVIDENCE_SERVICE_URL:-http://localhost:3002}
+      VITE_CAPTURE_SERVICE_URL: ${VITE_CAPTURE_SERVICE_URL:-http://localhost:3003}
+      VITE_BILLING_GATEWAY_ENABLED: ${BILLING_GATEWAY_ENABLED:-true}
 
 volumes:
   postgres_data:

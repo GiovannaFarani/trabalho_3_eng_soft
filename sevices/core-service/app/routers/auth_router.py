@@ -41,6 +41,11 @@ def _to_response(user) -> UserResponse:
         cpf=user.cpf,
         tipo_perfil=user.tipo_perfil,
         numero_oab=user.numero_oab,
+        org_id=getattr(user, "org_id", None),
+        org_name=getattr(user, "org_name", None),
+        org_role=getattr(user, "org_role", None),
+        tenant_mode=getattr(user, "tenant_mode", None),
+        credit_balance=getattr(user, "credit_balance", None),
     )
 
 

@@ -37,6 +37,11 @@ class User:
     cpf: str
     tipo_perfil: str
     numero_oab: Optional[str]
+    org_id: Optional[str] = None
+    org_name: Optional[str] = None
+    org_role: Optional[str] = None
+    tenant_mode: Optional[str] = None
+    credit_balance: Optional[int] = None
 
 
 class IUserRepository(ABC):
@@ -45,6 +50,12 @@ class IUserRepository(ABC):
 
     @abstractmethod
     def find_by_cpf(self, cur, cpf: str) -> Optional[User]: ...
+
+    def find_by_id(self, cur, user_id: str) -> Optional[User]:
+        return None
+
+    def find_many_by_ids(self, cur, user_ids: list[str]) -> dict[str, User]:
+        return {}
 
     @abstractmethod
     def create(self, cur, user: NewUser) -> User:
@@ -80,6 +91,22 @@ class PgUserRepository(IUserRepository):
         )
         row = cur.fetchone()
         return _to_user(row) if row else None
+
+    def find_by_id(self, cur, user_id: str) -> Optional[User]:
+        cur.execute(
+            f"SELECT {_COLUMNS} FROM users WHERE id = %s", (user_id,)
+        )
+        row = cur.fetchone()
+        return _to_user(row) if row else None
+
+    def find_many_by_ids(self, cur, user_ids: list[str]) -> dict[str, User]:
+        if not user_ids:
+            return {}
+        cur.execute(
+            f"SELECT {_COLUMNS} FROM users WHERE id = ANY(%s::uuid[])",
+            (user_ids,),
+        )
+        return {str(row["id"]): _to_user(row) for row in cur.fetchall()}
 
     def create(self, cur, user: NewUser) -> User:
         # A checagem prévia dá a resposta 409 no caso comum (inclusive para

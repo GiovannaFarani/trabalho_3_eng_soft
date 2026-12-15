@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCaptureSessionClient } from './captureClient.ts';
-import { CORRELATION_ID_HEADER, createHttpClient } from './httpClient.ts';
+import { ApiError, CORRELATION_ID_HEADER, createHttpClient } from './httpClient.ts';
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
 	return new Response(JSON.stringify(body), {
@@ -79,5 +79,44 @@ describe('captureClient (ISP: CaptureSessionClient)', () => {
 		);
 		expect(finished.data.status).toBe('PROCESSANDO');
 		expect(finished.data.videoSha256).toBe('vid999sha');
+	});
+
+	it('propagates 402 insufficient balance and 403 RBAC errors from capture-engine', async () => {
+		const fetchFn = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(
+				jsonResponse({ detail: 'Saldo insuficiente na carteira da organização.' }, { status: 402 })
+			)
+			.mockResolvedValueOnce(
+				jsonResponse(
+					{ detail: 'Apenas ORG_ADMIN ou RECORDER podem realizar capturas.' },
+					{ status: 403 }
+				)
+			);
+
+		const httpClient = createHttpClient({
+			baseUrl: 'http://localhost:3003',
+			generateCorrelationId: () => 'corr-cap-err',
+			fetchFn
+		});
+		const client = createCaptureSessionClient(httpClient);
+
+		await expect(
+			client.startCapture({ titulo: 'Teste', url_alvo: 'https://exemplo.com' })
+		).rejects.toEqual(
+			expect.objectContaining<Partial<ApiError>>({
+				status: 402,
+				message: 'Saldo insuficiente na carteira da organização.'
+			})
+		);
+
+		await expect(
+			client.startCapture({ titulo: 'Teste', url_alvo: 'https://exemplo.com' })
+		).rejects.toEqual(
+			expect.objectContaining<Partial<ApiError>>({
+				status: 403,
+				message: 'Apenas ORG_ADMIN ou RECORDER podem realizar capturas.'
+			})
+		);
 	});
 });

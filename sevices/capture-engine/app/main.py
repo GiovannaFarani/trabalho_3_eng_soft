@@ -50,15 +50,6 @@ def create_app() -> FastAPI:
     artifact_storage = build_artifact_storage_from_env()
     app.state.capture_engine = build_capture_engine_from_env(artifact_storage)
 
-    origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=origins,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        allow_credentials=True,
-    )
-
     @app.middleware("http")
     async def auth_and_correlation_middleware(request: Request, call_next):
         cid = request.headers.get("X-Correlation-ID") or str(uuid.uuid4())
@@ -87,6 +78,19 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         response.headers["X-Correlation-ID"] = cid
         return response
+
+    origins = [
+        o.strip().rstrip("/")
+        for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
+        if o.strip()
+    ]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        allow_credentials=True,
+    )
 
     @app.get("/health")
     def health():

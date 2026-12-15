@@ -274,3 +274,49 @@ def obter_pacote_zip(
         "tamanho_bytes": row["arquivo_zip_tamanho_bytes"],
         "download_url": download_url,
     }
+
+
+@router.get("/verify/{sha256_hash}")
+def verificar_integridade_publica(
+    sha256_hash: str,
+    router_db: ITenantConnectionRouter = Depends(get_tenant_router),
+):
+    """REQ 14: Verificação pública e independente de integridade por hash SHA-256."""
+    normalized_hash = sha256_hash.strip().lower()
+    if len(normalized_hash) != 64 or any(c not in "0123456789abcdef" for c in normalized_hash):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Hash SHA-256 inválido. Informe 64 caracteres hexadecimais.",
+        )
+
+    with router_db.primary_transaction() as cursor:
+        cursor.execute(
+            """
+            SELECT id, titulo, url_alvo, status, data_hora_inicio, data_hora_fim,
+                   sha256_hash, timestamp_token
+            FROM records
+            WHERE LOWER(sha256_hash) = %s
+            LIMIT 1
+            """,
+            (normalized_hash,),
+        )
+        row = cursor.fetchone()
+
+    if not row:
+        return {
+            "verified": False,
+            "sha256_hash": normalized_hash,
+            "message": "Nenhum registro autenticado encontrado para o hash informado.",
+        }
+
+    return {
+        "verified": row["status"] == "CONCLUIDO",
+        "record_id": row["id"],
+        "titulo": row["titulo"],
+        "url_alvo": row["url_alvo"],
+        "status": row["status"],
+        "data_hora_inicio": row["data_hora_inicio"].isoformat() if row.get("data_hora_inicio") else None,
+        "data_hora_fim": row["data_hora_fim"].isoformat() if row.get("data_hora_fim") else None,
+        "sha256_hash": row["sha256_hash"],
+        "timestamp_token": row.get("timestamp_token"),
+    }

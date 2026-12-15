@@ -246,10 +246,12 @@ def capture_screenshot(
         )
 
     _publish_event(
-        os.getenv("EVIDENCE_PROCESSING_QUEUE", "evidence_processing_queue"),
+        os.getenv("EVENTS_QUEUE") or os.getenv("EVIDENCE_PROCESSING_QUEUE", "veridt_events_queue"),
         {
-            "event": "SCREENSHOT_CAPTURED",
+            "event": "screenshot_captured",
+            "recordId": record_id,
             "record_id": record_id,
+            "organizationId": org_id,
             "organization_id": org_id,
             "email": user.get("email"),
             "nome": user.get("nome"),
@@ -322,10 +324,12 @@ def finish_video(
         raise HTTPException(status_code=500, detail=f"Falha na gravação; crédito estornado. ({exc})")
 
     _publish_event(
-        os.getenv("EVIDENCE_PROCESSING_QUEUE", "evidence_processing_queue"),
+        os.getenv("EVENTS_QUEUE") or os.getenv("EVIDENCE_PROCESSING_QUEUE", "veridt_events_queue"),
         {
-            "event": "VIDEO_FINISHED",
+            "event": "capture_finished",
+            "recordId": record_id,
             "record_id": record_id,
+            "organizationId": org_id,
             "organization_id": org_id,
             "email": user.get("email"),
             "nome": user.get("nome"),

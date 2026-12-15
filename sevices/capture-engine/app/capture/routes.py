@@ -1,12 +1,15 @@
+import asyncio
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 import uuid
 
 from typing import Literal, Optional
 
+import jwt
 import pika
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, HttpUrl
 
 from app.capture.engine import CaptureSessionError, HeadlessCaptureEngine, ICaptureEngine
@@ -209,6 +212,103 @@ def interact_capture(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Falha ao interagir com a página: {exc}") from exc
 
     return {"record_id": record_id, "current_url": current_url}
+
+
+@router.websocket("/{record_id}/ws")
+async def capture_websocket_stream(websocket: WebSocket, record_id: str):
+    """WebSocket bidirecional: envia frames JPEG sob demanda (change-detection) e recebe interações."""
+    token = (websocket.query_params.get("token") or "").strip()
+    if not token:
+        await websocket.close(code=4401, reason="Token não fornecido.")
+        return
+
+    try:
+        payload = jwt.decode(
+            token,
+            os.getenv("JWT_SECRET", "troque-por-um-segredo-forte"),
+            algorithms=[os.getenv("JWT_ALGORITHM", "HS256")],
+        )
+    except jwt.PyJWTError:
+        await websocket.close(code=4401, reason="Token inválido ou expirado.")
+        return
+
+    if payload.get("org_role") not in ("ORG_ADMIN", "RECORDER"):
+        await websocket.close(code=4403, reason="Permissão insuficiente.")
+        return
+
+    engine: ICaptureEngine = getattr(websocket.app.state, "capture_engine", None) or HeadlessCaptureEngine()
+    await websocket.accept()
+
+    last_frame_digest: Optional[bytes] = None
+    last_sent_url: Optional[str] = None
+    stop_event = asyncio.Event()
+
+    async def push_frame(force: bool = False) -> bool:
+        nonlocal last_frame_digest, last_sent_url
+        frame = await asyncio.to_thread(engine.get_preview_frame, record_id)
+        if frame is None:
+            return False
+        jpeg_bytes, current_url = frame
+        digest = hashlib.md5(jpeg_bytes).digest()
+        if force or digest != last_frame_digest:
+            last_frame_digest = digest
+            await websocket.send_bytes(jpeg_bytes)
+        if current_url and current_url != last_sent_url:
+            last_sent_url = current_url
+            await websocket.send_json({"type": "url", "current_url": current_url})
+        return True
+
+    async def frame_loop() -> None:
+        while not stop_event.is_set():
+            try:
+                ok = await push_frame(force=False)
+                if not ok:
+                    await asyncio.sleep(0.5)
+                else:
+                    await asyncio.sleep(0.25)
+            except Exception:
+                break
+
+    sender_task = asyncio.create_task(frame_loop())
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            data = json.loads(raw)
+            action = str(data.get("action") or "")
+            safe_url: Optional[str] = None
+            if action == "navigate":
+                raw_url = str(data.get("url") or "").strip()
+                if not raw_url:
+                    continue
+                try:
+                    safe_url = validate_capture_url(raw_url)
+                except UnsafeCaptureUrlError as exc:
+                    await websocket.send_json({"type": "error", "detail": str(exc)})
+                    continue
+
+            try:
+                current_url = await asyncio.to_thread(
+                    engine.interact,
+                    record_id,
+                    action,
+                    x=data.get("x"),
+                    y=data.get("y"),
+                    delta_y=data.get("delta_y"),
+                    text=data.get("text"),
+                    key=data.get("key"),
+                    url=safe_url,
+                )
+                if current_url and current_url != last_sent_url:
+                    last_sent_url = current_url
+                    await websocket.send_json({"type": "url", "current_url": current_url})
+                await push_frame(force=True)
+            except Exception as exc:
+                await websocket.send_json({"type": "error", "detail": str(exc)})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        stop_event.set()
+        sender_task.cancel()
 
 
 @router.post("/{record_id}/screenshot")

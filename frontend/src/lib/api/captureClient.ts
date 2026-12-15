@@ -208,10 +208,35 @@ export interface CaptureViewportClient {
 		payload: CaptureInteractRequest,
 		options?: RequestOptions
 	): Promise<ApiResponse<CaptureInteractResult>>;
+	getStreamWebSocketUrl(recordId: string): string | null;
+}
+
+export function buildCaptureWebSocketUrl(
+	baseUrl: string,
+	recordId: string,
+	token: string | null
+): string | null {
+	if (!token) return null;
+	const encodedId = encodeURIComponent(recordId);
+	const encodedToken = encodeURIComponent(token);
+	const trimmedBase = baseUrl.trim().replace(/\/+$/, '');
+	if (trimmedBase.startsWith('https://')) {
+		return `wss://${trimmedBase.slice('https://'.length)}/api/capture/${encodedId}/ws?token=${encodedToken}`;
+	}
+	if (trimmedBase.startsWith('http://')) {
+		return `ws://${trimmedBase.slice('http://'.length)}/api/capture/${encodedId}/ws?token=${encodedToken}`;
+	}
+	if (typeof window !== 'undefined' && window.location) {
+		const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+		return `${protocol}//${window.location.host}/api/capture/${encodedId}/ws?token=${encodedToken}`;
+	}
+	return null;
 }
 
 export function createCaptureViewportClient(
-	httpClient: HttpBlobClient & HttpPostClient
+	httpClient: HttpBlobClient & HttpPostClient,
+	wsBaseUrl = '',
+	getToken: () => string | null = () => null
 ): CaptureViewportClient {
 	return {
 		async getPreviewFrame(recordId, options) {
@@ -232,6 +257,9 @@ export function createCaptureViewportClient(
 				},
 				correlationId: response.correlationId
 			};
+		},
+		getStreamWebSocketUrl(recordId) {
+			return buildCaptureWebSocketUrl(wsBaseUrl, recordId, getToken());
 		}
 	};
 }
@@ -249,5 +277,8 @@ export const captureHttpClient = createHttpClient({
 export const captureSessionClient: CaptureSessionClient =
 	createCaptureSessionClient(captureHttpClient);
 
-export const captureViewportClient: CaptureViewportClient =
-	createCaptureViewportClient(captureHttpClient);
+export const captureViewportClient: CaptureViewportClient = createCaptureViewportClient(
+	captureHttpClient,
+	captureServiceBaseUrl,
+	() => authSession.getAuthToken()
+);

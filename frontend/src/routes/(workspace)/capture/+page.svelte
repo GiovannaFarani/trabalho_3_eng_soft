@@ -46,22 +46,32 @@
 	let elapsedSeconds = $state(0);
 	let livePreviewUrl = $state<string | null>(null);
 	let currentBrowserUrl = $state<string>('');
+	let activeSocket: WebSocket | null = null;
+
+	function updatePreviewBlob(blob: Blob) {
+		const nextUrl = URL.createObjectURL(blob);
+		if (livePreviewUrl) {
+			URL.revokeObjectURL(livePreviewUrl);
+		}
+		livePreviewUrl = nextUrl;
+	}
 
 	async function fetchLivePreviewFrame(recordId: string) {
 		try {
 			const response = await captureViewportClient.getPreviewFrame(recordId);
-			const nextUrl = URL.createObjectURL(response.data.blob);
-			if (livePreviewUrl) {
-				URL.revokeObjectURL(livePreviewUrl);
-			}
-			livePreviewUrl = nextUrl;
+			updatePreviewBlob(response.data.blob);
 		} catch {
 			// Preview unavailable (e.g. mock mode) — keep existing fallback UI
 		}
 	}
 
 	async function sendInteraction(payload: Parameters<typeof captureViewportClient.interact>[1]) {
-		if (!activeSession || isInteracting) return;
+		if (!activeSession) return;
+		if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
+			activeSocket.send(JSON.stringify(payload));
+			return;
+		}
+		if (isInteracting) return;
 		isInteracting = true;
 		try {
 			const response = await captureViewportClient.interact(activeSession.recordId, payload);
@@ -108,21 +118,83 @@
 		currentBrowserUrl = session.targetUrl;
 		let cancelled = false;
 		let timeoutId: ReturnType<typeof setTimeout> | null = null;
+		let fallbackStarted = false;
 
-		const poll = async () => {
-			if (cancelled) return;
-			if (typeof document === 'undefined' || !document.hidden) {
-				await fetchLivePreviewFrame(session.recordId);
-			}
-			if (!cancelled) {
-				timeoutId = setTimeout(() => {
-					void poll();
-				}, 700);
-			}
+		const startHttpFallback = () => {
+			if (fallbackStarted || cancelled) return;
+			fallbackStarted = true;
+			const poll = async () => {
+				if (cancelled) return;
+				if (typeof document === 'undefined' || !document.hidden) {
+					await fetchLivePreviewFrame(session.recordId);
+				}
+				if (!cancelled) {
+					timeoutId = setTimeout(() => {
+						void poll();
+					}, 700);
+				}
+			};
+			void poll();
 		};
 
-		void poll();
+		const wsUrl = captureViewportClient.getStreamWebSocketUrl(session.recordId);
+		if (wsUrl && typeof WebSocket !== 'undefined') {
+			const ws = new WebSocket(wsUrl);
+			ws.binaryType = 'blob';
+			activeSocket = ws;
 
+			ws.onmessage = (event) => {
+				if (cancelled) return;
+				if (event.data instanceof Blob) {
+					updatePreviewBlob(event.data);
+					return;
+				}
+				if (typeof event.data === 'string') {
+					try {
+						const msg = JSON.parse(event.data) as {
+							type?: string;
+							current_url?: string;
+							detail?: string;
+						};
+						if (msg.type === 'url' && msg.current_url) {
+							currentBrowserUrl = msg.current_url;
+						} else if (msg.type === 'error' && msg.detail) {
+							actionError = msg.detail;
+						}
+					} catch {
+						// ignore malformed control frame
+					}
+				}
+			};
+
+			ws.onerror = () => {
+				if (!cancelled) {
+					startHttpFallback();
+				}
+			};
+
+			ws.onclose = () => {
+				if (activeSocket === ws) {
+					activeSocket = null;
+				}
+				if (!cancelled) {
+					startHttpFallback();
+				}
+			};
+
+			return () => {
+				cancelled = true;
+				if (timeoutId !== null) {
+					clearTimeout(timeoutId);
+				}
+				if (activeSocket === ws) {
+					activeSocket = null;
+				}
+				ws.close();
+			};
+		}
+
+		startHttpFallback();
 		return () => {
 			cancelled = true;
 			if (timeoutId !== null) {

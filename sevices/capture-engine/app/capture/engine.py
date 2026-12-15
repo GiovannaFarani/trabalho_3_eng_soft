@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -120,6 +121,7 @@ class _ActiveBrowserSession:
     record_id: str
     org_id: str
     url: str
+    executor: ThreadPoolExecutor
     playwright: Any
     browser: Any
     context: Any
@@ -169,18 +171,26 @@ class PlaywrightCaptureEngine(ICaptureEngine):
 
     @staticmethod
     def _dispose_session(sess: _ActiveBrowserSession) -> None:
-        for obj, method in (
-            (sess.page, "close"),
-            (sess.context, "close"),
-            (sess.browser, "close"),
-            (sess.playwright, "stop"),
-        ):
-            try:
-                if obj is not None:
-                    getattr(obj, method)()
-            except Exception:
-                logger.debug("Ignoring error closing %s during cleanup", method, exc_info=True)
-        shutil.rmtree(sess.temp_dir, ignore_errors=True)
+        def _close_in_thread() -> None:
+            for obj, method in (
+                (sess.page, "close"),
+                (sess.context, "close"),
+                (sess.browser, "close"),
+                (sess.playwright, "stop"),
+            ):
+                try:
+                    if obj is not None:
+                        getattr(obj, method)()
+                except Exception:
+                    logger.debug("Ignoring error closing %s during cleanup", method, exc_info=True)
+
+        try:
+            sess.executor.submit(_close_in_thread).result(timeout=10)
+        except Exception:
+            logger.debug("Ignoring error disposing session on executor", exc_info=True)
+        finally:
+            sess.executor.shutdown(wait=False)
+            shutil.rmtree(sess.temp_dir, ignore_errors=True)
 
     def start_session(self, record_id: str, org_id: str, url: str) -> None:
         with self._lock:
@@ -191,38 +201,28 @@ class PlaywrightCaptureEngine(ICaptureEngine):
                 )
 
             temp_dir = Path(tempfile.mkdtemp(prefix=f"veridt_{record_id}_"))
-            pw = browser = context = page = None
-            try:
-                pw = self._start_playwright()
-                browser = pw.chromium.launch(
-                    headless=True,
-                    args=["--no-sandbox", "--disable-dev-shm-usage"],
-                )
-                context = browser.new_context(
-                    viewport={"width": 1280, "height": 720},
-                    record_video_dir=str(temp_dir),
-                    record_video_size={"width": 1280, "height": 720},
-                )
-                page = context.new_page()
-                page.goto(url, wait_until="domcontentloaded", timeout=self._navigation_timeout_ms)
-                self._sessions[record_id] = _ActiveBrowserSession(
-                    record_id=record_id,
-                    org_id=org_id,
-                    url=url,
-                    playwright=pw,
-                    browser=browser,
-                    context=context,
-                    page=page,
-                    temp_dir=temp_dir,
-                    created_monotonic=time.monotonic(),
-                )
-                logger.info("Started Playwright capture session %s for %s", record_id, url)
-            except Exception as exc:
-                self._dispose_session(
-                    _ActiveBrowserSession(
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"pw-{record_id}")
+
+            def _launch() -> _ActiveBrowserSession:
+                pw = browser = context = page = None
+                try:
+                    pw = self._start_playwright()
+                    browser = pw.chromium.launch(
+                        headless=True,
+                        args=["--no-sandbox", "--disable-dev-shm-usage"],
+                    )
+                    context = browser.new_context(
+                        viewport={"width": 1280, "height": 720},
+                        record_video_dir=str(temp_dir),
+                        record_video_size={"width": 1280, "height": 720},
+                    )
+                    page = context.new_page()
+                    page.goto(url, wait_until="domcontentloaded", timeout=self._navigation_timeout_ms)
+                    return _ActiveBrowserSession(
                         record_id=record_id,
                         org_id=org_id,
                         url=url,
+                        executor=executor,
                         playwright=pw,
                         browser=browser,
                         context=context,
@@ -230,17 +230,41 @@ class PlaywrightCaptureEngine(ICaptureEngine):
                         temp_dir=temp_dir,
                         created_monotonic=time.monotonic(),
                     )
-                )
+                except Exception:
+                    for obj, method in (
+                        (page, "close"),
+                        (context, "close"),
+                        (browser, "close"),
+                        (pw, "stop"),
+                    ):
+                        try:
+                            if obj is not None:
+                                getattr(obj, method)()
+                        except Exception:
+                            pass
+                    raise
+
+            try:
+                sess = executor.submit(_launch).result(timeout=60)
+                self._sessions[record_id] = sess
+                logger.info("Started Playwright capture session %s for %s", record_id, url)
+            except Exception as exc:
+                executor.shutdown(wait=False)
+                shutil.rmtree(temp_dir, ignore_errors=True)
                 raise CaptureSessionError(f"Falha ao iniciar navegador headless: {exc}") from exc
 
     def get_preview_frame(self, record_id: str) -> Optional[tuple[bytes, str]]:
         with self._lock:
             sess = self._sessions.get(record_id)
-            if sess is None:
-                return None
+        if sess is None:
+            return None
+
+        def _snap() -> tuple[bytes, str]:
             jpeg_bytes: bytes = sess.page.screenshot(type="jpeg", quality=65, full_page=False)
             current_url = str(getattr(sess.page, "url", sess.url) or sess.url)
             return jpeg_bytes, current_url
+
+        return sess.executor.submit(_snap).result(timeout=15)
 
     def interact(
         self,
@@ -256,11 +280,12 @@ class PlaywrightCaptureEngine(ICaptureEngine):
     ) -> str:
         with self._lock:
             sess = self._sessions.get(record_id)
-            if sess is None:
-                raise CaptureSessionError(
-                    f"Sessão de captura '{record_id}' não está ativa no motor Playwright."
-                )
+        if sess is None:
+            raise CaptureSessionError(
+                f"Sessão de captura '{record_id}' não está ativa no motor Playwright."
+            )
 
+        def _act() -> str:
             page = sess.page
             if action == "click" and x is not None and y is not None:
                 page.mouse.click(float(x), float(y))
@@ -285,14 +310,19 @@ class PlaywrightCaptureEngine(ICaptureEngine):
             sess.url = current_url
             return current_url
 
+        return sess.executor.submit(_act).result(timeout=35)
+
     def capture_screenshot(self, record_id: str, org_id: str, url: str) -> CaptureArtifactResult:
         with self._lock:
             sess = self._sessions.get(record_id)
-            if sess is None:
-                raise CaptureSessionError(
-                    f"Sessão de captura '{record_id}' não está ativa no motor Playwright."
-                )
-            png_bytes: bytes = sess.page.screenshot(type="png", full_page=True)
+        if sess is None:
+            raise CaptureSessionError(
+                f"Sessão de captura '{record_id}' não está ativa no motor Playwright."
+            )
+
+        png_bytes: bytes = sess.executor.submit(
+            lambda: sess.page.screenshot(type="png", full_page=True)
+        ).result(timeout=30)
 
         now = datetime.now(timezone.utc)
         digest = hashlib.sha256(png_bytes).hexdigest()
@@ -320,34 +350,40 @@ class PlaywrightCaptureEngine(ICaptureEngine):
                 f"Sessão de captura '{record_id}' não está ativa para finalizar vídeo."
             )
 
-        video_path: Optional[Path] = None
+        def _finalize() -> bytes:
+            video_path: Optional[Path] = None
+            try:
+                video = getattr(sess.page, "video", None)
+                try:
+                    sess.page.close()
+                except Exception:
+                    pass
+                sess.context.close()
+                if video is not None:
+                    video_path = Path(video.path())
+                else:
+                    candidates = sorted(sess.temp_dir.glob("*.webm"))
+                    if candidates:
+                        video_path = candidates[0]
+
+                if video_path is None or not video_path.exists():
+                    raise CaptureSessionError("Arquivo de vídeo .webm não foi gerado pelo Playwright.")
+
+                return video_path.read_bytes()
+            finally:
+                try:
+                    sess.browser.close()
+                except Exception:
+                    pass
+                try:
+                    sess.playwright.stop()
+                except Exception:
+                    pass
+
         try:
-            video = getattr(sess.page, "video", None)
-            try:
-                sess.page.close()
-            except Exception:
-                pass
-            sess.context.close()
-            if video is not None:
-                video_path = Path(video.path())
-            else:
-                candidates = sorted(sess.temp_dir.glob("*.webm"))
-                if candidates:
-                    video_path = candidates[0]
-
-            if video_path is None or not video_path.exists():
-                raise CaptureSessionError("Arquivo de vídeo .webm não foi gerado pelo Playwright.")
-
-            video_bytes = video_path.read_bytes()
+            video_bytes = sess.executor.submit(_finalize).result(timeout=60)
         finally:
-            try:
-                sess.browser.close()
-            except Exception:
-                pass
-            try:
-                sess.playwright.stop()
-            except Exception:
-                pass
+            sess.executor.shutdown(wait=False)
             shutil.rmtree(sess.temp_dir, ignore_errors=True)
 
         now = datetime.now(timezone.utc)

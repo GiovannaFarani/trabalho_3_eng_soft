@@ -23,7 +23,7 @@ services:
       POSTGRES_PASSWORD: veridt_password
       POSTGRES_DB: veridt_dedicated
     ports:
-      - "5433:5433"
+      - "5433:5432"
     volumes:
       - ./database/init_dedicated.sql:/docker-entrypoint-initdb.d/01_init_dedicated.sql
       - ./database/seed_dedicated.sql:/docker-entrypoint-initdb.d/02_seed_dedicated.sql

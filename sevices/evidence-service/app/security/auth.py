@@ -19,6 +19,8 @@ class AuthenticatedUser:
     email: Optional[str]
     role: str
     oab: Optional[str]
+    org_id: Optional[str] = None
+    org_role: Optional[str] = None
 
 
 class AuthenticationError(Exception):
@@ -70,6 +72,8 @@ class TokenVerifier:
             email=claims.get("email"),
             role=role,
             oab=claims.get("oab"),
+            org_id=claims.get("org_id"),
+            org_role=claims.get("org_role"),
         )
 
 

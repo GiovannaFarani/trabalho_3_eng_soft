@@ -289,7 +289,7 @@ def verificar_integridade_publica(
             "Hash SHA-256 inválido. Informe 64 caracteres hexadecimais.",
         )
 
-    with router_db.primary_transaction() as cursor:
+    with router_db.control_plane_transaction() as cursor:
         cursor.execute(
             """
             SELECT id, titulo, url_alvo, status, data_hora_inicio, data_hora_fim,

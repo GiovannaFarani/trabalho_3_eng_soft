@@ -40,12 +40,16 @@ export interface EvidenceRecord {
 
 export interface EvidenceArtifactDto {
 	id: string;
-	type: 'IMAGE' | 'VIDEO' | (string & {});
-	filename: string;
+	type?: 'IMAGE' | 'VIDEO' | 'SCREENSHOT' | (string & {});
+	tipo?: 'IMAGE' | 'VIDEO' | 'SCREENSHOT' | (string & {});
+	filename?: string;
+	nome_arquivo?: string;
 	size_bytes?: number | null;
+	tamanho_bytes?: number | null;
 	size_label?: string | null;
 	captured_at?: string | null;
 	sha256?: string | null;
+	sha256_hash?: string | null;
 	preview_url?: string | null;
 	resolution?: string | null;
 }
@@ -73,6 +77,24 @@ export interface EvidenceRecordDetailDto extends EvidenceRecordDto {
 	tamanho_arquivo_bytes?: number | null;
 	tamanho_arquivo_label?: string | null;
 	package_sha256?: string | null;
+	sha256_hash?: string | null;
+	tsa_timestamp_token?: string | null;
+	duracao_segundos?: number | null;
+	num_imagens?: number | null;
+	num_videos?: number | null;
+	arquivo_zip_nome?: string | null;
+	arquivo_zip_tamanho_bytes?: number | null;
+	responsavel?: {
+		nome_completo?: string | null;
+		cpf?: string | null;
+		numero_oab?: string | null;
+	} | null;
+	integridade?: {
+		worm_ativo?: boolean;
+		rfc3161_ativo?: boolean;
+		pades_ativo?: boolean;
+		package_sha256?: string | null;
+	} | null;
 	worm_active?: boolean;
 	worm_status?: string | null;
 	tsa_status?: string | null;
@@ -83,6 +105,7 @@ export interface EvidenceRecordDetailDto extends EvidenceRecordDto {
 	images?: EvidenceArtifactDto[];
 	video?: EvidenceArtifactDto | null;
 	artifacts?: EvidenceArtifactDto[];
+	artefatos?: EvidenceArtifactDto[];
 }
 
 export interface EvidenceRecordDetail extends EvidenceRecord {
@@ -248,16 +271,27 @@ export function mapEvidenceRecordDto(dto: EvidenceRecordDto): EvidenceRecord {
 	};
 }
 
+function formatDurationSeconds(seconds: number | null | undefined): string | null {
+	if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null;
+	const total = Math.floor(seconds);
+	const mins = Math.floor(total / 60);
+	const secs = total % 60;
+	if (mins === 0) return `${secs}s`;
+	return `${mins}m ${String(secs).padStart(2, '0')}s`;
+}
+
 function mapEvidenceArtifactDto(dto: EvidenceArtifactDto): EvidenceArtifact {
 	const timestamp = formatRecordTimestamp(dto.captured_at);
+	const rawType = (dto.type ?? dto.tipo ?? 'IMAGE').toUpperCase();
+	const normalizedType = rawType === 'SCREENSHOT' ? 'IMAGE' : rawType;
 	return {
 		id: String(dto.id),
-		type: dto.type,
-		filename: dto.filename,
-		sizeLabel: dto.size_label ?? formatBytes(dto.size_bytes),
+		type: normalizedType,
+		filename: dto.filename ?? dto.nome_arquivo ?? 'arquivo',
+		sizeLabel: dto.size_label ?? formatBytes(dto.size_bytes ?? dto.tamanho_bytes),
 		capturedAtDate: timestamp.date,
 		capturedAtTime: timestamp.time,
-		sha256: dto.sha256 ?? null,
+		sha256: dto.sha256 ?? dto.sha256_hash ?? null,
 		previewUrl: dto.preview_url ?? null,
 		resolution: dto.resolution ?? null
 	};
@@ -265,38 +299,66 @@ function mapEvidenceArtifactDto(dto: EvidenceArtifactDto): EvidenceArtifact {
 
 export function mapEvidenceRecordDetailDto(dto: EvidenceRecordDetailDto): EvidenceRecordDetail {
 	const base = mapEvidenceRecordDto(dto);
-	const rawArtifacts = Array.isArray(dto.artifacts) ? dto.artifacts : [];
+	const rawArtifacts = Array.isArray(dto.artifacts)
+		? dto.artifacts
+		: Array.isArray(dto.artefatos)
+			? dto.artefatos
+			: [];
 	const images = Array.isArray(dto.images)
 		? dto.images.map(mapEvidenceArtifactDto)
 		: rawArtifacts
-				.filter((artifact) => artifact.type.toUpperCase() === 'IMAGE')
+				.filter((artifact) => {
+					const t = (artifact.type ?? artifact.tipo ?? '').toUpperCase();
+					return t === 'IMAGE' || t === 'SCREENSHOT';
+				})
 				.map(mapEvidenceArtifactDto);
 
 	const rawVideo =
-		dto.video ?? rawArtifacts.find((artifact) => artifact.type.toUpperCase() === 'VIDEO') ?? null;
+		dto.video ??
+		rawArtifacts.find((artifact) => (artifact.type ?? artifact.tipo ?? '').toUpperCase() === 'VIDEO') ??
+		null;
+
+	const wormActive = dto.worm_active ?? dto.integridade?.worm_ativo ?? dto.status === 'CONCLUIDO';
+	const rfc3161Active = dto.integridade?.rfc3161_ativo ?? Boolean(dto.tsa_timestamp_token);
+	const padesSigned = Boolean(dto.pades_signed ?? dto.integridade?.pades_ativo);
+	const packageSha256 =
+		dto.package_sha256?.trim() ||
+		dto.integridade?.package_sha256?.trim() ||
+		dto.sha256_hash?.trim() ||
+		null;
+
+	const countsSummary =
+		typeof dto.num_imagens === 'number' || typeof dto.num_videos === 'number'
+			? `${dto.num_imagens ?? images.length} imagem(ns) • ${dto.num_videos ?? (rawVideo ? 1 : 0)} vídeo(s)`
+			: null;
 
 	return {
 		...base,
 		correlationId: dto.correlation_id ?? null,
-		responsibleUser: dto.usuario_responsavel?.trim() || base.createdByName,
-		cpf: dto.cpf?.trim() || null,
-		oab: dto.oab?.trim() || null,
-		durationLabel: dto.duracao?.trim() || null,
-		dataTypesSummary: dto.tipos_dados?.trim() || dto.detalhes_resumo || null,
-		archiveFilename: dto.nome_arquivo_zip?.trim() || null,
-		archiveSizeLabel: dto.tamanho_arquivo_label ?? formatBytes(dto.tamanho_arquivo_bytes),
-		packageSha256: dto.package_sha256?.trim() || null,
-		wormActive: dto.worm_active ?? dto.status === 'CONCLUIDO',
+		responsibleUser:
+			dto.usuario_responsavel?.trim() ||
+			dto.responsavel?.nome_completo?.trim() ||
+			base.createdByName,
+		cpf: dto.cpf?.trim() || dto.responsavel?.cpf?.trim() || null,
+		oab: dto.oab?.trim() || dto.responsavel?.numero_oab?.trim() || null,
+		durationLabel: dto.duracao?.trim() || formatDurationSeconds(dto.duracao_segundos),
+		dataTypesSummary: dto.tipos_dados?.trim() || countsSummary || dto.detalhes_resumo || null,
+		archiveFilename: dto.nome_arquivo_zip?.trim() || dto.arquivo_zip_nome?.trim() || null,
+		archiveSizeLabel:
+			dto.tamanho_arquivo_label ??
+			formatBytes(dto.tamanho_arquivo_bytes ?? dto.arquivo_zip_tamanho_bytes),
+		packageSha256,
+		wormActive,
 		wormStatus:
 			dto.worm_status ??
-			(dto.status === 'CONCLUIDO'
-				? 'Armazenamento Imutável WORM Ativo'
-				: 'Aguardando selagem WORM'),
-		tsaStatus: dto.tsa_status ?? null,
+			(wormActive ? 'Armazenamento Imutável WORM Ativo' : 'Aguardando selagem WORM'),
+		tsaStatus:
+			dto.tsa_status ?? (rfc3161Active ? 'Carimbo de Tempo RFC 3161 Ativo' : null),
 		tsaAuthority: dto.tsa_authority ?? null,
 		tsaTimestamp: dto.tsa_timestamp ?? null,
-		padesSigned: Boolean(dto.pades_signed),
-		padesStatus: dto.pades_status ?? null,
+		padesSigned,
+		padesStatus:
+			dto.pades_status ?? (padesSigned ? 'Assinatura Digital PAdES Aplicada' : null),
 		images,
 		video: rawVideo ? mapEvidenceArtifactDto(rawVideo) : null
 	};

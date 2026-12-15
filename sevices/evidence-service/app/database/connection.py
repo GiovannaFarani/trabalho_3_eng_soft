@@ -10,4 +10,3 @@ def conectar():
     """Estabelece uma conexão com o PostgreSQL"""
     conexao = psycopg2.connect(DATABASE_URL)
     return conexao 
-

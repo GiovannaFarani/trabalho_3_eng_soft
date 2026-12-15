@@ -6,3 +6,8 @@ python-dotenv
 PyJWT
 pytest
 httpx
+boto3
+reportlab
+pyHanko
+rfc3161ng
+cryptography

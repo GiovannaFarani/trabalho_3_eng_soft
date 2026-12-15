@@ -1,4 +1,3 @@
-
 from contextlib import contextmanager
 
 from psycopg2.extras import RealDictCursor

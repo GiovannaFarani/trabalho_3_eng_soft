@@ -2,6 +2,8 @@ import { authSession } from '../auth/session.svelte.ts';
 import {
 	createHttpClient,
 	type ApiResponse,
+	type BlobPayload,
+	type HttpBlobClient,
 	type HttpPostClient,
 	type RequestOptions
 } from './httpClient.ts';
@@ -165,6 +167,75 @@ export function createCaptureSessionClient(httpClient: HttpPostClient): CaptureS
 	};
 }
 
+export type CaptureInteractAction =
+	| 'click'
+	| 'scroll'
+	| 'type'
+	| 'press'
+	| 'navigate'
+	| 'back'
+	| 'forward'
+	| 'reload';
+
+export interface CaptureInteractRequest {
+	action: CaptureInteractAction;
+	x?: number;
+	y?: number;
+	delta_y?: number;
+	text?: string;
+	key?: string;
+	url?: string;
+}
+
+export interface CaptureInteractResponseDto {
+	record_id: string;
+	current_url: string;
+}
+
+export interface CaptureInteractResult {
+	recordId: string;
+	currentUrl: string;
+}
+
+/**
+ * Interface Segregation Principle (ISP):
+ * Narrow contract for live headless browser viewport preview and remote interaction.
+ */
+export interface CaptureViewportClient {
+	getPreviewFrame(recordId: string, options?: RequestOptions): Promise<ApiResponse<BlobPayload>>;
+	interact(
+		recordId: string,
+		payload: CaptureInteractRequest,
+		options?: RequestOptions
+	): Promise<ApiResponse<CaptureInteractResult>>;
+}
+
+export function createCaptureViewportClient(
+	httpClient: HttpBlobClient & HttpPostClient
+): CaptureViewportClient {
+	return {
+		async getPreviewFrame(recordId, options) {
+			const encodedId = encodeURIComponent(recordId);
+			return httpClient.getBlob(`/api/capture/${encodedId}/preview`, options);
+		},
+		async interact(recordId, payload, options) {
+			const encodedId = encodeURIComponent(recordId);
+			const response = await httpClient.post<CaptureInteractResponseDto, CaptureInteractRequest>(
+				`/api/capture/${encodedId}/interact`,
+				payload,
+				options
+			);
+			return {
+				data: {
+					recordId: String(response.data.record_id ?? recordId),
+					currentUrl: String(response.data.current_url ?? '')
+				},
+				correlationId: response.correlationId
+			};
+		}
+	};
+}
+
 const captureServiceBaseUrl =
 	(import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
 		?.VITE_CAPTURE_SERVICE_URL ?? '';
@@ -177,3 +248,6 @@ export const captureHttpClient = createHttpClient({
 
 export const captureSessionClient: CaptureSessionClient =
 	createCaptureSessionClient(captureHttpClient);
+
+export const captureViewportClient: CaptureViewportClient =
+	createCaptureViewportClient(captureHttpClient);

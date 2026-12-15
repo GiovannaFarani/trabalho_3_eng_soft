@@ -44,6 +44,25 @@ class ICaptureEngine(ABC):
     def close_all(self) -> None:
         """Clean up all active sessions on service shutdown."""
 
+    def get_preview_frame(self, record_id: str) -> Optional[tuple[bytes, str]]:
+        """Return (image_bytes, current_url) for live viewport preview, or None if unavailable."""
+        return None
+
+    def interact(
+        self,
+        record_id: str,
+        action: str,
+        *,
+        x: Optional[float] = None,
+        y: Optional[float] = None,
+        delta_y: Optional[float] = None,
+        text: Optional[str] = None,
+        key: Optional[str] = None,
+        url: Optional[str] = None,
+    ) -> str:
+        """Execute a remote browser interaction and return the current page URL."""
+        return ""
+
     @abstractmethod
     def capture_screenshot(self, record_id: str, org_id: str, url: str) -> CaptureArtifactResult: ...
 
@@ -213,6 +232,58 @@ class PlaywrightCaptureEngine(ICaptureEngine):
                     )
                 )
                 raise CaptureSessionError(f"Falha ao iniciar navegador headless: {exc}") from exc
+
+    def get_preview_frame(self, record_id: str) -> Optional[tuple[bytes, str]]:
+        with self._lock:
+            sess = self._sessions.get(record_id)
+            if sess is None:
+                return None
+            jpeg_bytes: bytes = sess.page.screenshot(type="jpeg", quality=65, full_page=False)
+            current_url = str(getattr(sess.page, "url", sess.url) or sess.url)
+            return jpeg_bytes, current_url
+
+    def interact(
+        self,
+        record_id: str,
+        action: str,
+        *,
+        x: Optional[float] = None,
+        y: Optional[float] = None,
+        delta_y: Optional[float] = None,
+        text: Optional[str] = None,
+        key: Optional[str] = None,
+        url: Optional[str] = None,
+    ) -> str:
+        with self._lock:
+            sess = self._sessions.get(record_id)
+            if sess is None:
+                raise CaptureSessionError(
+                    f"Sessão de captura '{record_id}' não está ativa no motor Playwright."
+                )
+
+            page = sess.page
+            if action == "click" and x is not None and y is not None:
+                page.mouse.click(float(x), float(y))
+            elif action == "scroll":
+                page.mouse.wheel(0, float(delta_y if delta_y is not None else 320))
+            elif action == "type" and text:
+                page.keyboard.type(text)
+            elif action == "press" and key:
+                page.keyboard.press(key)
+            elif action == "navigate" and url:
+                page.goto(url, wait_until="domcontentloaded", timeout=self._navigation_timeout_ms)
+            elif action == "back":
+                page.go_back(wait_until="domcontentloaded", timeout=self._navigation_timeout_ms)
+            elif action == "forward":
+                page.go_forward(wait_until="domcontentloaded", timeout=self._navigation_timeout_ms)
+            elif action == "reload":
+                page.reload(wait_until="domcontentloaded", timeout=self._navigation_timeout_ms)
+            else:
+                raise CaptureSessionError(f"Ação de interação não suportada: {action}")
+
+            current_url = str(getattr(page, "url", sess.url) or sess.url)
+            sess.url = current_url
+            return current_url
 
     def capture_screenshot(self, record_id: str, org_id: str, url: str) -> CaptureArtifactResult:
         with self._lock:

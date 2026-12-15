@@ -24,6 +24,7 @@
 		Button,
 		canAccessCapture,
 		captureSessionClient,
+		captureViewportClient,
 		formatRecordTimestamp,
 		TextInput,
 		toSafeHttpUrl,
@@ -41,7 +42,87 @@
 	let isStarting = $state(false);
 	let isCapturingScreenshot = $state(false);
 	let isFinishing = $state(false);
+	let isInteracting = $state(false);
 	let elapsedSeconds = $state(0);
+	let livePreviewUrl = $state<string | null>(null);
+	let currentBrowserUrl = $state<string>('');
+
+	async function fetchLivePreviewFrame(recordId: string) {
+		try {
+			const response = await captureViewportClient.getPreviewFrame(recordId);
+			const nextUrl = URL.createObjectURL(response.data.blob);
+			if (livePreviewUrl) {
+				URL.revokeObjectURL(livePreviewUrl);
+			}
+			livePreviewUrl = nextUrl;
+		} catch {
+			// Preview unavailable (e.g. mock mode) — keep existing fallback UI
+		}
+	}
+
+	async function sendInteraction(payload: Parameters<typeof captureViewportClient.interact>[1]) {
+		if (!activeSession || isInteracting) return;
+		isInteracting = true;
+		try {
+			const response = await captureViewportClient.interact(activeSession.recordId, payload);
+			if (response.data.currentUrl) {
+				currentBrowserUrl = response.data.currentUrl;
+			}
+			await fetchLivePreviewFrame(activeSession.recordId);
+		} catch (error) {
+			if (error instanceof ApiError) {
+				actionError = error.message;
+			}
+		} finally {
+			isInteracting = false;
+		}
+	}
+
+	function handleViewportClick(event: MouseEvent) {
+		const target = event.currentTarget as HTMLImageElement | null;
+		if (!target || !activeSession) return;
+		const rect = target.getBoundingClientRect();
+		if (rect.width <= 0 || rect.height <= 0) return;
+		const x = Math.round(((event.clientX - rect.left) / rect.width) * 1280);
+		const y = Math.round(((event.clientY - rect.top) / rect.height) * 720);
+		void sendInteraction({ action: 'click', x, y });
+	}
+
+	function handleViewportWheel(event: WheelEvent) {
+		if (!activeSession) return;
+		event.preventDefault();
+		void sendInteraction({ action: 'scroll', delta_y: event.deltaY });
+	}
+
+	$effect(() => {
+		const session = activeSession;
+		if (!session) {
+			if (livePreviewUrl) {
+				URL.revokeObjectURL(livePreviewUrl);
+				livePreviewUrl = null;
+			}
+			currentBrowserUrl = '';
+			return;
+		}
+
+		currentBrowserUrl = session.targetUrl;
+		let cancelled = false;
+
+		const poll = async () => {
+			if (cancelled) return;
+			await fetchLivePreviewFrame(session.recordId);
+		};
+
+		void poll();
+		const intervalId = setInterval(() => {
+			void poll();
+		}, 1200);
+
+		return () => {
+			cancelled = true;
+			clearInterval(intervalId);
+		};
+	});
 
 	$effect(() => {
 		if (authSession.isAuthenticated && !canAccessCapture(authSession.orgRole)) {
@@ -322,10 +403,34 @@
 		<div
 			class="flex h-12 flex-row items-center gap-4 border-b border-card-border bg-surface-subtle px-4.5"
 		>
-			<div class="flex flex-row items-center gap-3 text-on-white-tertiary">
-				<ArrowLeft class="size-4" />
-				<ArrowRight class="size-4" />
-				<RotateCw class="size-4" />
+			<div class="flex flex-row items-center gap-1.5 text-on-white-tertiary">
+				<button
+					type="button"
+					class="rounded p-1 transition-colors hover:bg-white hover:text-on-white-main disabled:opacity-40"
+					disabled={!activeSession || isInteracting}
+					aria-label="Voltar"
+					onclick={() => void sendInteraction({ action: 'back' })}
+				>
+					<ArrowLeft class="size-4" />
+				</button>
+				<button
+					type="button"
+					class="rounded p-1 transition-colors hover:bg-white hover:text-on-white-main disabled:opacity-40"
+					disabled={!activeSession || isInteracting}
+					aria-label="Avançar"
+					onclick={() => void sendInteraction({ action: 'forward' })}
+				>
+					<ArrowRight class="size-4" />
+				</button>
+				<button
+					type="button"
+					class="rounded p-1 transition-colors hover:bg-white hover:text-on-white-main disabled:opacity-40"
+					disabled={!activeSession || isInteracting}
+					aria-label="Recarregar página"
+					onclick={() => void sendInteraction({ action: 'reload' })}
+				>
+					<RotateCw class="size-4 {isInteracting ? 'animate-spin' : ''}" />
+				</button>
 			</div>
 
 			<div
@@ -333,18 +438,33 @@
 			>
 				<LockKeyhole class="size-3 shrink-0 text-on-white-tertiary" />
 				<span class="truncate text-[11px] text-on-white-secondary">
-					{activeSession?.targetUrl || targetUrl || 'https://'}
+					{currentBrowserUrl || activeSession?.targetUrl || targetUrl || 'https://'}
 				</span>
 			</div>
 
-			<span class="shrink-0 font-mono text-[10px] text-on-white-tertiary">1366 × 768</span>
+			<span class="shrink-0 font-mono text-[10px] text-on-white-tertiary">1280 × 720</span>
 		</div>
 
 		<!-- Viewport -->
 		<div
-			class="flex min-h-96 flex-col items-center justify-center bg-surface-subtle/60 p-8 text-center"
+			class="flex min-h-96 flex-col items-center justify-center bg-surface-subtle/60 p-6 text-center"
 		>
-			{#if safeLatestScreenshotUrl && latestScreenshot}
+			{#if activeSession && livePreviewUrl}
+				<div class="flex w-full max-w-5xl flex-col gap-2">
+					<!-- svelte-ignore a11y_click_events_have_key_events -->
+					<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+					<img
+						src={livePreviewUrl}
+						alt="Visualização ao vivo do navegador headless"
+						onclick={handleViewportClick}
+						onwheel={handleViewportWheel}
+						class="w-full cursor-pointer rounded-lg border border-card-border bg-white object-contain shadow-xs"
+					/>
+					<p class="text-[11px] text-on-white-tertiary">
+						Clique ou role sobre a página para interagir com o navegador headless em tempo real.
+					</p>
+				</div>
+			{:else if safeLatestScreenshotUrl && latestScreenshot}
 				<div class="flex w-full max-w-4xl flex-col gap-3">
 					<img
 						src={safeLatestScreenshotUrl}

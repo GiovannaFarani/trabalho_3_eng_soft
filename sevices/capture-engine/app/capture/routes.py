@@ -3,8 +3,10 @@ import json
 import os
 import uuid
 
+from typing import Literal, Optional
+
 import pika
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, HttpUrl
 
 from app.capture.engine import CaptureSessionError, HeadlessCaptureEngine, ICaptureEngine
@@ -16,6 +18,16 @@ router = APIRouter(prefix="/api/capture", tags=["Capture Engine"])
 class StartCaptureRequest(BaseModel):
     titulo: str
     url_alvo: HttpUrl
+
+
+class InteractCaptureRequest(BaseModel):
+    action: Literal["click", "scroll", "type", "press", "navigate", "back", "forward", "reload"]
+    x: Optional[float] = None
+    y: Optional[float] = None
+    delta_y: Optional[float] = None
+    text: Optional[str] = None
+    key: Optional[str] = None
+    url: Optional[HttpUrl] = None
 
 
 def get_capture_engine(request: Request) -> ICaptureEngine:
@@ -135,6 +147,68 @@ def start_capture(
         raise HTTPException(status_code=status_code, detail=f"Falha ao iniciar sessão de captura; crédito estornado. ({exc})") from exc
 
     return {"record_id": record_id, "status": "INICIADO", "correlation_id": cid}
+
+
+@router.get("/{record_id}/preview")
+def get_capture_preview(
+    record_id: str,
+    request: Request,
+    engine: ICaptureEngine = Depends(get_capture_engine),
+):
+    """Retorna um frame JPEG ao vivo do navegador headless para pré-visualização no portal."""
+    _get_router_and_user(request)
+    frame = engine.get_preview_frame(record_id)
+    if frame is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pré-visualização ao vivo indisponível para esta sessão.",
+        )
+    jpeg_bytes, current_url = frame
+    return Response(
+        content=jpeg_bytes,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Current-URL": current_url,
+        },
+    )
+
+
+@router.post("/{record_id}/interact")
+def interact_capture(
+    record_id: str,
+    body: InteractCaptureRequest,
+    request: Request,
+    engine: ICaptureEngine = Depends(get_capture_engine),
+):
+    """Encaminha cliques, rolagem, digitação e navegação para o navegador headless ativo."""
+    _get_router_and_user(request)
+    safe_url: Optional[str] = None
+    if body.action == "navigate":
+        if not body.url:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="URL obrigatória para navegação.")
+        try:
+            safe_url = validate_capture_url(str(body.url))
+        except UnsafeCaptureUrlError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    try:
+        current_url = engine.interact(
+            record_id,
+            body.action,
+            x=body.x,
+            y=body.y,
+            delta_y=body.delta_y,
+            text=body.text,
+            key=body.key,
+            url=safe_url,
+        )
+    except CaptureSessionError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Falha ao interagir com a página: {exc}") from exc
+
+    return {"record_id": record_id, "current_url": current_url}
 
 
 @router.post("/{record_id}/screenshot")

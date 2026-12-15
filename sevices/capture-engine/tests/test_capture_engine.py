@@ -1,3 +1,4 @@
+import base64
 import hashlib
 from pathlib import Path
 from typing import Dict, Tuple
@@ -27,16 +28,24 @@ class FakeVideo:
         return str(self._path)
 
 
+class FakeCdpSession:
+    def send(self, method: str, params: dict) -> dict:
+        assert method == "Page.captureScreenshot"
+        return {"data": base64.b64encode(b"\xff\xd8\xff\xe0fake-jpeg-frame").decode("ascii")}
+
+
 class FakePage:
     def __init__(self, video_path: Path) -> None:
         self.visited_urls = []
+        self.url = "https://example.com"
         self.closed = False
         self.video = FakeVideo(video_path)
 
     def goto(self, url: str, wait_until: str = "domcontentloaded", timeout: int = 30_000) -> None:
         self.visited_urls.append(url)
+        self.url = url
 
-    def screenshot(self, type: str = "png", full_page: bool = True) -> bytes:
+    def screenshot(self, type: str = "png", full_page: bool = True, **kwargs) -> bytes:
         return b"\x89PNG\r\nfake-screenshot-bytes"
 
     def close(self) -> None:
@@ -51,6 +60,9 @@ class FakeContext:
 
     def new_page(self) -> FakePage:
         return self.page
+
+    def new_cdp_session(self, page: FakePage) -> FakeCdpSession:
+        return FakeCdpSession()
 
     def close(self) -> None:
         self.closed = True
@@ -101,6 +113,11 @@ def test_playwright_engine_full_lifecycle():
 
     engine = PlaywrightCaptureEngine(storage=storage, max_concurrent_sessions=2, playwright_starter=starter)
     engine.start_session("VRD-2026-TEST", "org-1", "https://example.com")
+
+    preview = engine.get_preview_frame("VRD-2026-TEST")
+    assert preview is not None
+    assert preview[0] == b"\xff\xd8\xff\xe0fake-jpeg-frame"
+    assert preview[1] == "https://example.com"
 
     shot = engine.capture_screenshot("VRD-2026-TEST", "org-1", "https://example.com")
     assert shot.tipo == "SCREENSHOT"

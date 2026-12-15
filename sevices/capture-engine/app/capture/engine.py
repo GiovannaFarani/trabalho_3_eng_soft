@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -125,7 +126,9 @@ class _ActiveBrowserSession:
     page: Any
     temp_dir: Path
     created_monotonic: float
+    cdp: Any = None
     is_capturing: bool = False
+    is_finishing: bool = False
 
 
 class PlaywrightCaptureEngine(ICaptureEngine):
@@ -230,12 +233,20 @@ class PlaywrightCaptureEngine(ICaptureEngine):
                     )
                     page = context.new_page()
                     page.goto(url, wait_until="domcontentloaded", timeout=self._navigation_timeout_ms)
+                    cdp = None
+                    new_cdp = getattr(context, "new_cdp_session", None)
+                    if callable(new_cdp):
+                        try:
+                            cdp = new_cdp(page)
+                        except Exception:
+                            cdp = None
                     return _ActiveBrowserSession(
                         record_id=record_id,
                         org_id=org_id,
                         url=url,
                         context=context,
                         page=page,
+                        cdp=cdp,
                         temp_dir=temp_dir,
                         created_monotonic=time.monotonic(),
                     )
@@ -259,23 +270,34 @@ class PlaywrightCaptureEngine(ICaptureEngine):
     def get_preview_frame(self, record_id: str) -> Optional[tuple[bytes, str]]:
         with self._lock:
             sess = self._sessions.get(record_id)
-            if sess is None or sess.is_capturing:
+            if sess is None or sess.is_capturing or sess.is_finishing:
                 return None
 
-        def _snap() -> tuple[bytes, str]:
-            jpeg_bytes: bytes = sess.page.screenshot(
-                type="jpeg",
-                quality=45,
-                full_page=False,
-                animations="disabled",
-                timeout=8_000,
-            )
+        def _snap() -> Optional[tuple[bytes, str]]:
+            if sess.is_capturing or sess.is_finishing:
+                return None
+            jpeg_bytes: bytes
+            if sess.cdp is not None:
+                result = sess.cdp.send(
+                    "Page.captureScreenshot",
+                    {"format": "jpeg", "quality": 50, "fromSurface": True},
+                )
+                jpeg_bytes = base64.b64decode(result["data"])
+            else:
+                jpeg_bytes = sess.page.screenshot(
+                    type="jpeg",
+                    quality=50,
+                    full_page=False,
+                    animations="disabled",
+                    timeout=6_000,
+                )
             current_url = str(getattr(sess.page, "url", sess.url) or sess.url)
             return jpeg_bytes, current_url
 
         try:
-            return self._executor.submit(_snap).result(timeout=12)
+            return self._executor.submit(_snap).result(timeout=8)
         except Exception:
+            logger.debug("Preview frame capture failed for %s", record_id, exc_info=True)
             return None
 
     def interact(
@@ -382,27 +404,40 @@ class PlaywrightCaptureEngine(ICaptureEngine):
         self, record_id: str, org_id: str, url: str, duration_seconds: int
     ) -> CaptureArtifactResult:
         with self._lock:
-            sess = self._sessions.pop(record_id, None)
-
-        if sess is None:
-            raise CaptureSessionError(
-                f"Sessão de captura '{record_id}' não está ativa para finalizar vídeo."
-            )
+            sess = self._sessions.get(record_id)
+            if sess is None:
+                raise CaptureSessionError(
+                    f"Sessão de captura '{record_id}' não está ativa para finalizar vídeo."
+                )
+            sess.is_finishing = True
+            self._sessions.pop(record_id, None)
 
         def _finalize() -> bytes:
             video_path: Optional[Path] = None
             video = getattr(sess.page, "video", None)
+            if video is not None:
+                try:
+                    video_path = Path(video.path())
+                except Exception:
+                    video_path = None
             try:
                 sess.page.close()
             except Exception:
                 pass
-            sess.context.close()
-            if video is not None:
-                video_path = Path(video.path())
-            else:
-                candidates = sorted(sess.temp_dir.glob("*.webm"))
-                if candidates:
-                    video_path = candidates[0]
+            try:
+                sess.context.close()
+            except Exception:
+                logger.warning("Error closing Playwright context for %s", record_id, exc_info=True)
+
+            # Wait briefly for Chromium to flush the .webm file to disk
+            for _ in range(20):
+                if video_path is None or not video_path.exists():
+                    candidates = sorted(sess.temp_dir.glob("*.webm"))
+                    if candidates:
+                        video_path = candidates[0]
+                if video_path is not None and video_path.exists() and video_path.stat().st_size > 0:
+                    break
+                time.sleep(0.1)
 
             if video_path is None or not video_path.exists():
                 raise CaptureSessionError("Arquivo de vídeo .webm não foi gerado pelo Playwright.")

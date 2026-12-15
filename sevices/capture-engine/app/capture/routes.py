@@ -2,6 +2,7 @@ import asyncio
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 import uuid
 
@@ -15,6 +16,7 @@ from pydantic import BaseModel, HttpUrl
 from app.capture.engine import CaptureSessionError, HeadlessCaptureEngine, ICaptureEngine
 from app.capture.url_guard import UnsafeCaptureUrlError, validate_capture_url
 
+logger = logging.getLogger("capture-engine.routes")
 router = APIRouter(prefix="/api/capture", tags=["Capture Engine"])
 
 
@@ -40,21 +42,32 @@ def get_capture_engine(request: Request) -> ICaptureEngine:
     return HeadlessCaptureEngine()
 
 
-def _publish_event(queue_name: str, payload: dict) -> None:
-    rabbitmq_url = os.getenv("RABBITMQ_URL", "amqp://veridt:veridt_password@localhost:5672/")
-    params = pika.URLParameters(rabbitmq_url)
-    conn = pika.BlockingConnection(params)
+def _publish_event(queue_name: str, payload: dict) -> bool:
+    rabbitmq_url = (os.getenv("RABBITMQ_URL") or "").strip()
+    if not rabbitmq_url:
+        logger.warning("RABBITMQ_URL not configured; skipping publish to %s", queue_name)
+        return False
     try:
-        ch = conn.channel()
-        ch.queue_declare(queue=queue_name, durable=True)
-        ch.basic_publish(
-            exchange="",
-            routing_key=queue_name,
-            body=json.dumps(payload, default=str),
-            properties=pika.BasicProperties(delivery_mode=2),
-        )
-    finally:
-        conn.close()
+        params = pika.URLParameters(rabbitmq_url)
+        params.socket_timeout = 5
+        params.blocked_connection_timeout = 5
+        params.connection_attempts = 1
+        conn = pika.BlockingConnection(params)
+        try:
+            ch = conn.channel()
+            ch.queue_declare(queue=queue_name, durable=True)
+            ch.basic_publish(
+                exchange="",
+                routing_key=queue_name,
+                body=json.dumps(payload, default=str),
+                properties=pika.BasicProperties(delivery_mode=2),
+            )
+        finally:
+            conn.close()
+        return True
+    except Exception as exc:
+        logger.warning("Failed to publish event to RabbitMQ queue %s: %s", queue_name, exc)
+        return False
 
 
 def _get_router_and_user(request: Request):
@@ -242,6 +255,11 @@ async def capture_websocket_stream(websocket: WebSocket, record_id: str):
     last_frame_digest: Optional[bytes] = None
     last_sent_url: Optional[str] = None
     stop_event = asyncio.Event()
+    send_lock = asyncio.Lock()
+
+    async def safe_send_json(msg: dict) -> None:
+        async with send_lock:
+            await websocket.send_json(msg)
 
     async def push_frame(force: bool = False) -> bool:
         nonlocal last_frame_digest, last_sent_url
@@ -250,24 +268,30 @@ async def capture_websocket_stream(websocket: WebSocket, record_id: str):
             return False
         jpeg_bytes, current_url = frame
         digest = hashlib.md5(jpeg_bytes).digest()
-        if force or digest != last_frame_digest:
-            last_frame_digest = digest
-            await websocket.send_bytes(jpeg_bytes)
-        if current_url and current_url != last_sent_url:
-            last_sent_url = current_url
-            await websocket.send_json({"type": "url", "current_url": current_url})
+        async with send_lock:
+            if force or digest != last_frame_digest:
+                last_frame_digest = digest
+                await websocket.send_bytes(jpeg_bytes)
+            if current_url and current_url != last_sent_url:
+                last_sent_url = current_url
+                await websocket.send_json({"type": "url", "current_url": current_url})
         return True
 
     async def frame_loop() -> None:
+        # Push initial frame immediately on connect
+        try:
+            await push_frame(force=True)
+        except Exception:
+            return
         while not stop_event.is_set():
             try:
                 ok = await push_frame(force=False)
-                if not ok:
-                    await asyncio.sleep(0.5)
-                else:
-                    await asyncio.sleep(0.25)
-            except Exception:
+                await asyncio.sleep(0.2 if ok else 0.4)
+            except (WebSocketDisconnect, RuntimeError):
                 break
+            except Exception:
+                logger.debug("Transient error in WebSocket frame_loop for %s", record_id, exc_info=True)
+                await asyncio.sleep(0.5)
 
     sender_task = asyncio.create_task(frame_loop())
     try:
@@ -283,7 +307,7 @@ async def capture_websocket_stream(websocket: WebSocket, record_id: str):
                 try:
                     safe_url = validate_capture_url(raw_url)
                 except UnsafeCaptureUrlError as exc:
-                    await websocket.send_json({"type": "error", "detail": str(exc)})
+                    await safe_send_json({"type": "error", "detail": str(exc)})
                     continue
 
             try:
@@ -300,10 +324,10 @@ async def capture_websocket_stream(websocket: WebSocket, record_id: str):
                 )
                 if current_url and current_url != last_sent_url:
                     last_sent_url = current_url
-                    await websocket.send_json({"type": "url", "current_url": current_url})
+                    await safe_send_json({"type": "url", "current_url": current_url})
                 await push_frame(force=True)
             except Exception as exc:
-                await websocket.send_json({"type": "error", "detail": str(exc)})
+                await safe_send_json({"type": "error", "detail": str(exc)})
     except WebSocketDisconnect:
         pass
     finally:
@@ -332,7 +356,12 @@ def capture_screenshot(
         if not rec:
             raise HTTPException(status_code=404, detail="Registro não encontrado.")
 
+    try:
         artifact = engine.capture_screenshot(record_id, org_id, rec["url_alvo"])
+    except CaptureSessionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    with db.transaction(organization_id=org_id) as cur:
         cur.execute(
             """
             INSERT INTO record_artifacts (record_id, tipo, nome_arquivo, tamanho_bytes, sha256_hash, storage_key)
@@ -375,39 +404,27 @@ def finish_video(
     cid = getattr(request.state, "correlation_id", str(uuid.uuid4()))
     db = db_router.get_database_for_tenant(org_id)
 
+    with db.transaction(organization_id=org_id) as cur:
+        cur.execute(
+            "SELECT id, url_alvo, data_hora_inicio, status, sha256_hash FROM records WHERE id = %s AND organization_id = %s",
+            (record_id, org_id),
+        )
+        rec = cur.fetchone()
+        if not rec:
+            raise HTTPException(status_code=404, detail="Registro não encontrado.")
+
+    if rec["status"] in ("PROCESSANDO", "CONCLUIDO"):
+        return {
+            "record_id": record_id,
+            "status": rec["status"],
+            "sha256_hash": rec.get("sha256_hash"),
+        }
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    duration = max(int((now - rec["data_hora_inicio"]).total_seconds()), 1)
+
     try:
-        with db.transaction(organization_id=org_id) as cur:
-            cur.execute(
-                "SELECT id, url_alvo, data_hora_inicio FROM records WHERE id = %s AND organization_id = %s",
-                (record_id, org_id),
-            )
-            rec = cur.fetchone()
-            if not rec:
-                raise HTTPException(status_code=404, detail="Registro não encontrado.")
-
-            now = datetime.now(timezone.utc).replace(tzinfo=None)
-            duration = max(int((now - rec["data_hora_inicio"]).total_seconds()), 1)
-            artifact = engine.finish_video_recording(record_id, org_id, rec["url_alvo"], duration)
-
-            cur.execute(
-                """
-                INSERT INTO record_artifacts (record_id, tipo, nome_arquivo, tamanho_bytes, sha256_hash, storage_key)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                """,
-                (record_id, artifact.tipo, artifact.nome_arquivo, artifact.tamanho_bytes, artifact.sha256_hash, artifact.storage_key),
-            )
-            cur.execute(
-                """
-                UPDATE records
-                SET status = 'PROCESSANDO', data_hora_fim = %s, duracao_segundos = %s,
-                    num_videos = num_videos + 1, sha256_hash = %s,
-                    detalhes_resumo = 'Gerando pacote ZIP • Verificação em andamento'
-                WHERE id = %s
-                """,
-                (now, duration, artifact.sha256_hash, record_id),
-            )
-    except HTTPException:
-        raise
+        artifact = engine.finish_video_recording(record_id, org_id, rec["url_alvo"], duration)
     except Exception as exc:
         engine.abort_session(record_id)
         # Transação compensatória de estorno (ADR-012)
@@ -422,6 +439,25 @@ def finish_video(
                 (record_id,),
             )
         raise HTTPException(status_code=500, detail=f"Falha na gravação; crédito estornado. ({exc})")
+
+    with db.transaction(organization_id=org_id) as cur:
+        cur.execute(
+            """
+            INSERT INTO record_artifacts (record_id, tipo, nome_arquivo, tamanho_bytes, sha256_hash, storage_key)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (record_id, artifact.tipo, artifact.nome_arquivo, artifact.tamanho_bytes, artifact.sha256_hash, artifact.storage_key),
+        )
+        cur.execute(
+            """
+            UPDATE records
+            SET status = 'PROCESSANDO', data_hora_fim = %s, duracao_segundos = %s,
+                num_videos = num_videos + 1, sha256_hash = %s,
+                detalhes_resumo = 'Gerando pacote ZIP • Verificação em andamento'
+            WHERE id = %s
+            """,
+            (now, duration, artifact.sha256_hash, record_id),
+        )
 
     _publish_event(
         os.getenv("EVENTS_QUEUE") or os.getenv("EVIDENCE_PROCESSING_QUEUE", "veridt_events_queue"),

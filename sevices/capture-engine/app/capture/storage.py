@@ -42,14 +42,29 @@ class S3ArtifactStorage(IArtifactStorage):
         region: str = "us-east-1",
     ) -> None:
         import boto3
+        from botocore.client import Config
 
         self._bucket = bucket
+        config_kwargs = {
+            "signature_version": "s3v4",
+            "s3": {"addressing_style": "path"},
+        }
+        try:
+            s3_config = Config(
+                **config_kwargs,
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            )
+        except TypeError:
+            s3_config = Config(**config_kwargs)
+
         self._client = boto3.client(
             "s3",
             endpoint_url=endpoint_url,
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,
             region_name=region,
+            config=s3_config,
         )
 
     def upload(self, storage_key: str, data: bytes, content_type: str) -> None:
@@ -72,7 +87,7 @@ def build_artifact_storage_from_env() -> IArtifactStorage:
     endpoint = (os.getenv("S3_ENDPOINT_URL") or "").strip()
     access_key = (os.getenv("S3_ACCESS_KEY") or "").strip()
     secret_key = (os.getenv("S3_SECRET_KEY") or "").strip()
-    bucket = (os.getenv("S3_BUCKET") or "veridt-evidences").strip()
+    bucket = (os.getenv("S3_BUCKET") or os.getenv("S3_BUCKET_SHARED") or "veridt-evidences").strip()
     region = (os.getenv("S3_REGION") or "us-east-1").strip()
 
     if endpoint and access_key and secret_key:

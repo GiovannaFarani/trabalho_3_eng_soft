@@ -356,7 +356,7 @@
 					</p>
 				</div>
 			{:else if activeSession}
-				<div class="flex max-w-md flex-col items-center gap-3">
+				<div class="flex max-w-lg flex-col items-center gap-3">
 					<div
 						class="flex size-12 items-center justify-center rounded-full bg-status-processing-bg text-status-processing"
 					>
@@ -370,6 +370,21 @@
 						sandbox para <span class="font-mono">{activeSession.targetUrl}</span>. Use os botões
 						abaixo para capturar telas (SHA-256 imediato) ou concluir o vídeo.
 					</p>
+					{#if latestScreenshot}
+						<div
+							class="mt-1 flex w-full flex-col gap-1 rounded-lg border border-shield-green-light bg-emerald-50 px-4 py-3 text-left"
+						>
+							<p class="text-[11px] font-semibold text-status-success">
+								Último screenshot preservado:
+								<span class="font-mono">{latestScreenshot.filename ?? 'captura.png'}</span>
+							</p>
+							{#if latestScreenshot.sha256}
+								<p class="font-mono text-[10px] break-all text-on-white-secondary">
+									SHA-256: {latestScreenshot.sha256}
+								</p>
+							{/if}
+						</div>
+					{/if}
 				</div>
 			{:else}
 				<div class="flex max-w-md flex-col items-center gap-3">

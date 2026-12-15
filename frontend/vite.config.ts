@@ -23,7 +23,7 @@ export default defineConfig({
 				target: 'http://localhost:3002',
 				changeOrigin: true
 			},
-			'/api/captures': {
+			'/api/capture': {
 				target: 'http://localhost:3003',
 				changeOrigin: true
 			}
@@ -47,7 +47,7 @@ export default defineConfig({
 				target: 'http://localhost:3002',
 				changeOrigin: true
 			},
-			'/api/captures': {
+			'/api/capture': {
 				target: 'http://localhost:3003',
 				changeOrigin: true
 			}

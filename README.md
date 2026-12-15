@@ -13,7 +13,7 @@ Para o mapeamento detalhado de requisitos, ADRs e princípios SOLID, consulte [`
 | **Portal Web (Frontend)** | `frontend/` | `5173` | Interface SvelteKit + TypeScript (Telas 1 a 6), RBAC visual, clientes HTTP segregados por domínio (ISP) com `X-Correlation-ID` e `Authorization` |
 | **Core & Billing Service** | `sevices/core-service/` | `3001` | IAM (`REQ 01`–`04`), Organizações & Membros (`NR1`), Carteira Compartilhada ACID (`NR2`), Compra de Créditos PIX/Mercado Pago + Webhooks (`REQ 05`–`07`) |
 | **Evidence & Notification Service** | `sevices/evidence-service/` | `3002` | Listagem (`REQ 12`), Detalhes (`REQ 13`), Relatório PDF Forense PAdES (`REQ 14`), Pacote ZIP WORM com Carimbo RFC 3161 (`REQ 15`), Worker RabbitMQ/SMTP com Retry/DLQ (`REQ 02`, `07`, `10`, `11b`) |
-| **Capture Engine Service** | `sevices/capture-service/` | `3003` | Sessões isoladas de navegador headless (Playwright), captura de tela e vídeo com SHA-256 na origem e estorno compensatório (`REQ 08`, `09`, `11a`) |
+| **Capture Engine Service** | `sevices/capture-engine/` | `3003` | Sessões isoladas de navegador headless (Playwright), captura de tela e vídeo com SHA-256 na origem e estorno compensatório (`REQ 08`, `09`, `11a`) |
 | **PostgreSQL (Híbrido)** | `database/` | `5432` | Banco compartilhado com RLS (`SHARED_POOL`) e instância dedicada (`DEDICATED_SILO` — `NR3` / ADR-017) |
 | **RabbitMQ 3** | `docker-compose.yml` | `5672` / `15672` | Mensageria assíncrona com Retry e Dead Letter Queue (ADR-007) |
 | **MinIO (S3 WORM)** | `docker-compose.yml` | `9000` / `9001` | Object Storage compatível com S3 e Object Lock WORM (ADR-016) |
@@ -86,8 +86,8 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 3002 --reload
 
-# Terminal 3 — Capture Engine Service (porta 3003, quando disponível)
-cd sevices/capture-service
+# Terminal 3 — Capture Engine Service (porta 3003)
+cd sevices/capture-engine
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 3003 --reload
@@ -104,7 +104,7 @@ bun run dev   # ou: npm run dev
 Acesse em `http://localhost:5173`. O [`frontend/vite.config.ts`](frontend/vite.config.ts) faz proxy automático de:
 - `/api/auth`, `/api/organizations`, `/api/billing` → `http://localhost:3001` (`VITE_CORE_SERVICE_URL`)
 - `/api/records` → `http://localhost:3002` (`VITE_EVIDENCE_SERVICE_URL`)
-- `/api/captures` → `http://localhost:3003` (`VITE_CAPTURE_SERVICE_URL`)
+- `/api/capture` → `http://localhost:3003` (`VITE_CAPTURE_SERVICE_URL`)
 
 ---
 

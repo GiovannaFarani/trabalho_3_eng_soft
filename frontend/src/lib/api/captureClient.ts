@@ -13,9 +13,10 @@ export interface StartCaptureRequest {
 
 export interface StartCaptureResponseDto {
 	record_id: string;
-	titulo: string;
-	url_alvo: string;
+	titulo?: string;
+	url_alvo?: string;
 	status: string;
+	correlation_id?: string;
 	started_at?: string;
 	data_hora_inicio?: string;
 	reserved_credits?: number;
@@ -35,8 +36,10 @@ export interface CaptureSession {
 export interface ScreenshotCaptureResponseDto {
 	artifact_id?: string;
 	record_id: string;
+	artifact?: string;
 	filename?: string;
-	sha256: string;
+	sha256_hash?: string;
+	sha256?: string;
 	captured_at?: string;
 	preview_url?: string | null;
 	message?: string;
@@ -55,6 +58,7 @@ export interface ScreenshotCaptureResult {
 export interface FinishCaptureResponseDto {
 	record_id: string;
 	status: string;
+	sha256_hash?: string | null;
 	video_sha256?: string | null;
 	finished_at?: string;
 	message?: string;
@@ -70,7 +74,7 @@ export interface FinishCaptureResult {
 
 /**
  * Interface Segregation Principle (ISP):
- * Segregated client contract for capture-service (port 3003 — REQ 08, 09, 11a).
+ * Segregated client contract for capture-engine (port 3003 — REQ 08, 09, 11a).
  * Only the Capture Studio screen depends on this contract.
  */
 export interface CaptureSessionClient {
@@ -92,7 +96,7 @@ export function createCaptureSessionClient(httpClient: HttpPostClient): CaptureS
 	return {
 		async startCapture(payload, options) {
 			const response = await httpClient.post<StartCaptureResponseDto, StartCaptureRequest>(
-				'/api/captures/start',
+				'/api/capture/start',
 				payload,
 				options
 			);
@@ -100,8 +104,8 @@ export function createCaptureSessionClient(httpClient: HttpPostClient): CaptureS
 			return {
 				data: {
 					recordId: String(dto.record_id),
-					title: dto.titulo,
-					targetUrl: dto.url_alvo,
+					title: dto.titulo ?? payload.titulo,
+					targetUrl: dto.url_alvo ?? payload.url_alvo,
 					status: dto.status,
 					startedAt: dto.started_at ?? dto.data_hora_inicio ?? new Date().toISOString(),
 					reservedCredits:
@@ -119,7 +123,7 @@ export function createCaptureSessionClient(httpClient: HttpPostClient): CaptureS
 		async captureScreenshot(recordId, options) {
 			const encodedId = encodeURIComponent(recordId);
 			const response = await httpClient.post<ScreenshotCaptureResponseDto, Record<string, never>>(
-				`/api/captures/${encodedId}/screenshot`,
+				`/api/capture/${encodedId}/screenshot`,
 				{},
 				options
 			);
@@ -128,8 +132,8 @@ export function createCaptureSessionClient(httpClient: HttpPostClient): CaptureS
 				data: {
 					artifactId: dto.artifact_id ?? null,
 					recordId: String(dto.record_id ?? recordId),
-					filename: dto.filename ?? null,
-					sha256: dto.sha256,
+					filename: dto.artifact ?? dto.filename ?? null,
+					sha256: dto.sha256_hash ?? dto.sha256 ?? '',
 					capturedAt: dto.captured_at ?? new Date().toISOString(),
 					previewUrl: dto.preview_url ?? null,
 					message:
@@ -142,7 +146,7 @@ export function createCaptureSessionClient(httpClient: HttpPostClient): CaptureS
 		async finishCapture(recordId, options) {
 			const encodedId = encodeURIComponent(recordId);
 			const response = await httpClient.post<FinishCaptureResponseDto, Record<string, never>>(
-				`/api/captures/${encodedId}/finish`,
+				`/api/capture/${encodedId}/finish-video`,
 				{},
 				options
 			);
@@ -151,7 +155,7 @@ export function createCaptureSessionClient(httpClient: HttpPostClient): CaptureS
 				data: {
 					recordId: String(dto.record_id ?? recordId),
 					status: dto.status ?? 'PROCESSANDO',
-					videoSha256: dto.video_sha256 ?? null,
+					videoSha256: dto.sha256_hash ?? dto.video_sha256 ?? null,
 					finishedAt: dto.finished_at ?? new Date().toISOString(),
 					message: dto.message ?? 'Gravação finalizada e enviada para processamento forense.'
 				},

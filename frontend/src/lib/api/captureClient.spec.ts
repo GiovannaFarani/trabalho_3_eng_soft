@@ -14,21 +14,18 @@ function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
 }
 
 describe('captureClient (ISP: CaptureSessionClient)', () => {
-	it('starts capture, takes screenshot, and finishes recording with correlation ID', async () => {
+	it('starts capture, takes screenshot, and finishes video against capture-engine contracts', async () => {
 		const fetchFn = vi
 			.fn<typeof fetch>()
 			.mockResolvedValueOnce(
 				jsonResponse(
 					{
 						record_id: 'VRD-2026-0105',
-						titulo: 'Oferta Notebook',
-						url_alvo: 'https://loja.orbita.example',
 						status: 'INICIADO',
-						started_at: '2026-10-22T13:14:00Z',
-						reserved_credits: 1,
-						credit_balance: 11
+						correlation_id: 'corr-cap-1'
 					},
 					{
+						status: 201,
 						headers: {
 							'content-type': 'application/json',
 							[CORRELATION_ID_HEADER]: 'corr-cap-1'
@@ -38,19 +35,16 @@ describe('captureClient (ISP: CaptureSessionClient)', () => {
 			)
 			.mockResolvedValueOnce(
 				jsonResponse({
-					artifact_id: 'art-1',
 					record_id: 'VRD-2026-0105',
-					filename: 'captura_01.png',
-					sha256: 'abc123sha',
-					captured_at: '2026-10-22T13:16:12Z',
-					preview_url: 'https://minio.local/captura_01.png'
+					artifact: 'screenshot_VRD-2026-0105_1.png',
+					sha256_hash: 'abc123sha'
 				})
 			)
 			.mockResolvedValueOnce(
 				jsonResponse({
 					record_id: 'VRD-2026-0105',
 					status: 'PROCESSANDO',
-					video_sha256: 'vid999sha'
+					sha256_hash: 'vid999sha'
 				})
 			);
 
@@ -66,19 +60,22 @@ describe('captureClient (ISP: CaptureSessionClient)', () => {
 			titulo: 'Oferta Notebook',
 			url_alvo: 'https://loja.orbita.example'
 		});
-		expect(fetchFn.mock.calls[0][0]).toBe('http://localhost:3003/api/captures/start');
+		expect(fetchFn.mock.calls[0][0]).toBe('http://localhost:3003/api/capture/start');
 		expect(started.data.recordId).toBe('VRD-2026-0105');
-		expect(started.data.creditBalance).toBe(11);
+		expect(started.data.title).toBe('Oferta Notebook');
+		expect(started.data.targetUrl).toBe('https://loja.orbita.example');
+		expect(started.data.status).toBe('INICIADO');
 
 		const shot = await client.captureScreenshot('VRD-2026-0105');
 		expect(fetchFn.mock.calls[1][0]).toBe(
-			'http://localhost:3003/api/captures/VRD-2026-0105/screenshot'
+			'http://localhost:3003/api/capture/VRD-2026-0105/screenshot'
 		);
+		expect(shot.data.filename).toBe('screenshot_VRD-2026-0105_1.png');
 		expect(shot.data.sha256).toBe('abc123sha');
 
 		const finished = await client.finishCapture('VRD-2026-0105');
 		expect(fetchFn.mock.calls[2][0]).toBe(
-			'http://localhost:3003/api/captures/VRD-2026-0105/finish'
+			'http://localhost:3003/api/capture/VRD-2026-0105/finish-video'
 		);
 		expect(finished.data.status).toBe('PROCESSANDO');
 		expect(finished.data.videoSha256).toBe('vid999sha');

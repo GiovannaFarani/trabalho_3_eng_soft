@@ -456,9 +456,11 @@
 					<img
 						src={livePreviewUrl}
 						alt="Visualização ao vivo do navegador headless"
+						draggable="false"
 						onclick={handleViewportClick}
 						onwheel={handleViewportWheel}
-						class="w-full cursor-pointer rounded-lg border border-card-border bg-white object-contain shadow-xs"
+						oncontextmenu={(event) => event.preventDefault()}
+						class="w-full cursor-pointer rounded-lg border border-card-border bg-white object-contain shadow-xs select-none"
 					/>
 					<p class="text-[11px] text-on-white-tertiary">
 						Clique ou role sobre a página para interagir com o navegador headless em tempo real.

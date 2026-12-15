@@ -121,10 +121,12 @@ export {
 	type WalletSummaryDto
 } from './api/organizationClient.ts';
 export {
+	billingAllocationsClient,
 	billingHttpClient,
 	billingOrdersClient,
 	billingPackagesClient,
 	BRAZILIAN_STATES,
+	createBillingAllocationsClient,
 	createBillingOrdersClient,
 	createBillingPackagesClient,
 	formatCep,
@@ -135,8 +137,12 @@ export {
 	mapCreditPackageDto,
 	mapPaymentOrderDto,
 	type BillingAddressRequest,
+	type BillingAllocationsClient,
 	type BillingOrdersClient,
 	type BillingPackagesClient,
+	type ContractualAllocationDto,
+	type ContractualAllocationRequest,
+	type ContractualAllocationResult,
 	type CreatePaymentOrderRequest,
 	type CreditPackage,
 	type CreditPackageDto,

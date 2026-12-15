@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+	createBillingAllocationsClient,
 	createBillingOrdersClient,
 	createBillingPackagesClient,
 	formatCep,
@@ -129,5 +130,40 @@ describe('billingClient (ISP: packages & orders)', () => {
 		expect(isValidCpfOrCnpjLength('123.456.789-09')).toBe(true);
 		expect(isValidCpfOrCnpjLength('12.345.678/0001-99')).toBe(true);
 		expect(isValidCpfOrCnpjLength('12345')).toBe(false);
+	});
+
+	it('allocates contractual credits via POST /api/billing/allocations (On-Premises)', async () => {
+		const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+			jsonResponse(
+				{
+					organization_id: 'org-1',
+					credits_added: 100,
+					new_balance: 150,
+					reference_id: 'CONTRATO-2026-01'
+				},
+				{ status: 201 }
+			)
+		);
+
+		const httpClient = createHttpClient({
+			baseUrl: 'http://localhost:3001',
+			getAuthToken: () => 'jwt-admin',
+			generateCorrelationId: () => 'corr-alloc',
+			fetchFn
+		});
+		const client = createBillingAllocationsClient(httpClient);
+
+		const result = await client.allocateContractualCredits({
+			credits: 100,
+			reference_id: 'CONTRATO-2026-01'
+		});
+
+		expect(fetchFn.mock.calls[0][0]).toBe('http://localhost:3001/api/billing/allocations');
+		expect(result.data).toEqual({
+			organizationId: 'org-1',
+			creditsAdded: 100,
+			newBalance: 150,
+			referenceId: 'CONTRATO-2026-01'
+		});
 	});
 });

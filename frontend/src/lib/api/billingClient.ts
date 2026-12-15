@@ -76,6 +76,36 @@ export interface PaymentOrder {
 	creditBalance: number | null;
 }
 
+export interface ContractualAllocationRequest {
+	credits: number;
+	reference_id?: string | null;
+}
+
+export interface ContractualAllocationDto {
+	organization_id: string;
+	credits_added: number;
+	new_balance: number;
+	reference_id: string;
+}
+
+export interface ContractualAllocationResult {
+	organizationId: string;
+	creditsAdded: number;
+	newBalance: number;
+	referenceId: string;
+}
+
+/**
+ * Interface Segregation Principle (ISP):
+ * Narrow contract for On-Premises contractual credit allocation (`POST /api/billing/allocations`, ADR-015/019).
+ */
+export interface BillingAllocationsClient {
+	allocateContractualCredits(
+		payload: ContractualAllocationRequest,
+		options?: RequestOptions
+	): Promise<ApiResponse<ContractualAllocationResult>>;
+}
+
 /**
  * Interface Segregation Principle (ISP):
  * Narrow read-only contract for listing credit packages (`GET /api/billing/packages`, REQ 05 / D2).
@@ -250,6 +280,32 @@ export function createBillingOrdersClient(
 	};
 }
 
+export function createBillingAllocationsClient(
+	httpClient: HttpPostClient
+): BillingAllocationsClient {
+	return {
+		async allocateContractualCredits(payload, options) {
+			const response = await httpClient.post<
+				ContractualAllocationDto,
+				ContractualAllocationRequest
+			>('/api/billing/allocations', payload, options);
+			return {
+				data: {
+					organizationId: String(response.data.organization_id),
+					creditsAdded: Number.isFinite(response.data.credits_added)
+						? Math.max(0, Math.floor(response.data.credits_added))
+						: 0,
+					newBalance: Number.isFinite(response.data.new_balance)
+						? Math.max(0, Math.floor(response.data.new_balance))
+						: 0,
+					referenceId: String(response.data.reference_id ?? '')
+				},
+				correlationId: response.correlationId
+			};
+		}
+	};
+}
+
 const coreServiceBaseUrl =
 	(import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
 		?.VITE_CORE_SERVICE_URL ?? '';
@@ -265,3 +321,6 @@ export const billingPackagesClient: BillingPackagesClient =
 
 export const billingOrdersClient: BillingOrdersClient =
 	createBillingOrdersClient(billingHttpClient);
+
+export const billingAllocationsClient: BillingAllocationsClient =
+	createBillingAllocationsClient(billingHttpClient);

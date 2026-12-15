@@ -113,6 +113,8 @@ def test_playwright_engine_full_lifecycle():
     assert vid.nome_arquivo == "navegacao_VRD-2026-TEST.webm"
     assert vid.sha256_hash == hashlib.sha256(b"\x1a\x45\xdf\xa3fake-webm-video-bytes").hexdigest()
     assert storage.uploads[vid.storage_key] == (b"\x1a\x45\xdf\xa3fake-webm-video-bytes", "video/webm")
+    assert created_pws[0].stopped is False
+    engine.close_all()
     assert created_pws[0].stopped is True
 
 

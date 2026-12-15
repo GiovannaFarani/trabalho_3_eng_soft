@@ -107,20 +107,27 @@
 
 		currentBrowserUrl = session.targetUrl;
 		let cancelled = false;
+		let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
 		const poll = async () => {
 			if (cancelled) return;
-			await fetchLivePreviewFrame(session.recordId);
+			if (typeof document === 'undefined' || !document.hidden) {
+				await fetchLivePreviewFrame(session.recordId);
+			}
+			if (!cancelled) {
+				timeoutId = setTimeout(() => {
+					void poll();
+				}, 700);
+			}
 		};
 
 		void poll();
-		const intervalId = setInterval(() => {
-			void poll();
-		}, 1200);
 
 		return () => {
 			cancelled = true;
-			clearInterval(intervalId);
+			if (timeoutId !== null) {
+				clearTimeout(timeoutId);
+			}
 		};
 	});
 

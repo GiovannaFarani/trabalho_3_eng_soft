@@ -678,14 +678,15 @@
 
 						{#if safeMercadoPagoUrl}
 							<div class="flex flex-row flex-wrap items-center gap-3">
-								<Button
+								<a
 									href={safeMercadoPagoUrl}
 									target="_blank"
 									rel="noopener noreferrer"
+									class="inline-flex h-11.5 cursor-pointer items-center justify-center gap-2.25 rounded-lg border border-transparent bg-veridt-blue px-4.5 text-[13px] font-semibold text-white transition-colors duration-150 hover:bg-veridt-blue/90 focus-visible:ring-2 focus-visible:ring-veridt-blue/30 focus-visible:outline-none [&_svg]:shrink-0"
 								>
 									<span>Ir para Mercado Pago</span>
 									<ExternalLink class="size-4" />
-								</Button>
+								</a>
 								<Button
 									type="button"
 									variant="outline"

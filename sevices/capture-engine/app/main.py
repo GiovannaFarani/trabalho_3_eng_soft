@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import logging
 import os
 import uuid
@@ -7,7 +8,9 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.capture.engine import build_capture_engine_from_env
 from app.capture.routes import router as capture_router
+from app.capture.storage import build_artifact_storage_from_env
 from app.db import Database, TenantConnectionRouter
 
 load_dotenv()
@@ -20,7 +23,15 @@ logger = logging.getLogger("capture-engine")
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Veridt - Capture Engine Service", version="1.0.0")
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI):
+        yield
+        engine = getattr(app_instance.state, "capture_engine", None)
+        if engine is not None:
+            logger.info("Shutting down capture engine and closing active browser sessions...")
+            engine.close_all()
+
+    app = FastAPI(title="Veridt - Capture Engine Service", version="1.0.0", lifespan=lifespan)
 
     primary_dsn = (os.getenv("DATABASE_URL") or "").strip() or (
         "postgresql://veridt:veridt_password@localhost:5432/veridt_db"
@@ -36,6 +47,8 @@ def create_app() -> FastAPI:
         logger.info("DEDICATED_DATABASE_URL not set; falling back to primary database pool.")
         dedicated_db = primary_db
     app.state.db_router = TenantConnectionRouter(primary_db, dedicated_db)
+    artifact_storage = build_artifact_storage_from_env()
+    app.state.capture_engine = build_capture_engine_from_env(artifact_storage)
 
     origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
     app.add_middleware(

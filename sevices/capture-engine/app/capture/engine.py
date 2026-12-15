@@ -1,7 +1,21 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import logging
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import threading
+import time
+from typing import Any, Callable, Dict, Optional
+
+from app.capture.storage import IArtifactStorage, LocalArtifactStorage
+
+logger = logging.getLogger("capture-engine.engine")
 
 
 @dataclass(frozen=True)
@@ -14,43 +28,302 @@ class CaptureArtifactResult:
     captured_at: datetime
 
 
+class CaptureSessionError(RuntimeError):
+    """Raised when a capture browser session cannot be started or finalized."""
+
+
 class ICaptureEngine(ABC):
     """DIP / OCP (SOLID): abstração do motor de captura (Playwright, Selenium, Sandbox)."""
+
+    def start_session(self, record_id: str, org_id: str, url: str) -> None:
+        """Optional lifecycle hook invoked when a capture session starts."""
+
+    def abort_session(self, record_id: str) -> None:
+        """Optional lifecycle hook invoked to clean up an active session on error/shutdown."""
+
+    def close_all(self) -> None:
+        """Clean up all active sessions on service shutdown."""
 
     @abstractmethod
     def capture_screenshot(self, record_id: str, org_id: str, url: str) -> CaptureArtifactResult: ...
 
     @abstractmethod
-    def finish_video_recording(self, record_id: str, org_id: str, url: str, duration_seconds: int) -> CaptureArtifactResult: ...
+    def finish_video_recording(
+        self, record_id: str, org_id: str, url: str, duration_seconds: int
+    ) -> CaptureArtifactResult: ...
 
 
 class HeadlessCaptureEngine(ICaptureEngine):
     """Implementação portável que simula a captura em sandbox e calcula SHA-256 na origem (ADR-006)."""
+
+    def __init__(self, storage: Optional[IArtifactStorage] = None) -> None:
+        self._storage = storage
 
     def capture_screenshot(self, record_id: str, org_id: str, url: str) -> CaptureArtifactResult:
         now = datetime.now(timezone.utc)
         raw_bytes = f"SCREENSHOT|{record_id}|{url}|{now.isoformat()}".encode("utf-8")
         digest = hashlib.sha256(raw_bytes).hexdigest()
         filename = f"captura_{record_id}_{int(now.timestamp())}.png"
+        storage_key = f"{org_id}/{record_id}/{filename}"
+        if self._storage is not None:
+            self._storage.upload(storage_key, raw_bytes, "image/png")
         return CaptureArtifactResult(
             tipo="SCREENSHOT",
             nome_arquivo=filename,
-            tamanho_bytes=len(raw_bytes) * 1024,
+            tamanho_bytes=len(raw_bytes),
             sha256_hash=digest,
-            storage_key=f"{org_id}/{record_id}/{filename}",
+            storage_key=storage_key,
             captured_at=now,
         )
 
-    def finish_video_recording(self, record_id: str, org_id: str, url: str, duration_seconds: int) -> CaptureArtifactResult:
+    def finish_video_recording(
+        self, record_id: str, org_id: str, url: str, duration_seconds: int
+    ) -> CaptureArtifactResult:
         now = datetime.now(timezone.utc)
         raw_bytes = f"VIDEO|{record_id}|{url}|{duration_seconds}|{now.isoformat()}".encode("utf-8")
         digest = hashlib.sha256(raw_bytes).hexdigest()
-        filename = f"navegacao_{record_id}.mp4"
+        filename = f"navegacao_{record_id}.webm"
+        storage_key = f"{org_id}/{record_id}/{filename}"
+        if self._storage is not None:
+            self._storage.upload(storage_key, raw_bytes, "video/webm")
         return CaptureArtifactResult(
             tipo="VIDEO",
             nome_arquivo=filename,
-            tamanho_bytes=max(duration_seconds, 1) * 250_000,
+            tamanho_bytes=len(raw_bytes),
             sha256_hash=digest,
-            storage_key=f"{org_id}/{record_id}/{filename}",
+            storage_key=storage_key,
             captured_at=now,
         )
+
+
+@dataclass
+class _ActiveBrowserSession:
+    record_id: str
+    org_id: str
+    url: str
+    playwright: Any
+    browser: Any
+    context: Any
+    page: Any
+    temp_dir: Path
+    created_monotonic: float
+
+
+class PlaywrightCaptureEngine(ICaptureEngine):
+    """Real headless Chromium capture engine using Playwright with native .webm video recording."""
+
+    def __init__(
+        self,
+        storage: Optional[IArtifactStorage] = None,
+        max_concurrent_sessions: int = 2,
+        session_ttl_seconds: int = 600,
+        navigation_timeout_ms: int = 30_000,
+        playwright_starter: Optional[Callable[[], Any]] = None,
+    ) -> None:
+        self._storage = storage or LocalArtifactStorage()
+        self._max_concurrent_sessions = max(1, max_concurrent_sessions)
+        self._session_ttl_seconds = max(30, session_ttl_seconds)
+        self._navigation_timeout_ms = max(5_000, navigation_timeout_ms)
+        self._playwright_starter = playwright_starter
+        self._sessions: Dict[str, _ActiveBrowserSession] = {}
+        self._lock = threading.Lock()
+
+    def _start_playwright(self) -> Any:
+        if self._playwright_starter is not None:
+            return self._playwright_starter()
+        from playwright.sync_api import sync_playwright
+
+        return sync_playwright().start()
+
+    def _evict_expired_locked(self) -> None:
+        now_mono = time.monotonic()
+        expired = [
+            rid
+            for rid, sess in self._sessions.items()
+            if (now_mono - sess.created_monotonic) > self._session_ttl_seconds
+        ]
+        for rid in expired:
+            sess = self._sessions.pop(rid, None)
+            if sess is not None:
+                logger.warning("Evicting expired capture session %s", rid)
+                self._dispose_session(sess)
+
+    @staticmethod
+    def _dispose_session(sess: _ActiveBrowserSession) -> None:
+        for obj, method in (
+            (sess.page, "close"),
+            (sess.context, "close"),
+            (sess.browser, "close"),
+            (sess.playwright, "stop"),
+        ):
+            try:
+                if obj is not None:
+                    getattr(obj, method)()
+            except Exception:
+                logger.debug("Ignoring error closing %s during cleanup", method, exc_info=True)
+        shutil.rmtree(sess.temp_dir, ignore_errors=True)
+
+    def start_session(self, record_id: str, org_id: str, url: str) -> None:
+        with self._lock:
+            self._evict_expired_locked()
+            if len(self._sessions) >= self._max_concurrent_sessions:
+                raise CaptureSessionError(
+                    "Limite de sessões simultâneas de captura atingido. Tente novamente em instantes."
+                )
+
+            temp_dir = Path(tempfile.mkdtemp(prefix=f"veridt_{record_id}_"))
+            pw = browser = context = page = None
+            try:
+                pw = self._start_playwright()
+                browser = pw.chromium.launch(
+                    headless=True,
+                    args=["--no-sandbox", "--disable-dev-shm-usage"],
+                )
+                context = browser.new_context(
+                    viewport={"width": 1280, "height": 720},
+                    record_video_dir=str(temp_dir),
+                    record_video_size={"width": 1280, "height": 720},
+                )
+                page = context.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=self._navigation_timeout_ms)
+                self._sessions[record_id] = _ActiveBrowserSession(
+                    record_id=record_id,
+                    org_id=org_id,
+                    url=url,
+                    playwright=pw,
+                    browser=browser,
+                    context=context,
+                    page=page,
+                    temp_dir=temp_dir,
+                    created_monotonic=time.monotonic(),
+                )
+                logger.info("Started Playwright capture session %s for %s", record_id, url)
+            except Exception as exc:
+                self._dispose_session(
+                    _ActiveBrowserSession(
+                        record_id=record_id,
+                        org_id=org_id,
+                        url=url,
+                        playwright=pw,
+                        browser=browser,
+                        context=context,
+                        page=page,
+                        temp_dir=temp_dir,
+                        created_monotonic=time.monotonic(),
+                    )
+                )
+                raise CaptureSessionError(f"Falha ao iniciar navegador headless: {exc}") from exc
+
+    def capture_screenshot(self, record_id: str, org_id: str, url: str) -> CaptureArtifactResult:
+        with self._lock:
+            sess = self._sessions.get(record_id)
+            if sess is None:
+                raise CaptureSessionError(
+                    f"Sessão de captura '{record_id}' não está ativa no motor Playwright."
+                )
+            png_bytes: bytes = sess.page.screenshot(type="png", full_page=True)
+
+        now = datetime.now(timezone.utc)
+        digest = hashlib.sha256(png_bytes).hexdigest()
+        filename = f"captura_{record_id}_{int(now.timestamp())}.png"
+        storage_key = f"{org_id}/{record_id}/{filename}"
+        self._storage.upload(storage_key, png_bytes, "image/png")
+
+        return CaptureArtifactResult(
+            tipo="SCREENSHOT",
+            nome_arquivo=filename,
+            tamanho_bytes=len(png_bytes),
+            sha256_hash=digest,
+            storage_key=storage_key,
+            captured_at=now,
+        )
+
+    def finish_video_recording(
+        self, record_id: str, org_id: str, url: str, duration_seconds: int
+    ) -> CaptureArtifactResult:
+        with self._lock:
+            sess = self._sessions.pop(record_id, None)
+
+        if sess is None:
+            raise CaptureSessionError(
+                f"Sessão de captura '{record_id}' não está ativa para finalizar vídeo."
+            )
+
+        video_path: Optional[Path] = None
+        try:
+            video = getattr(sess.page, "video", None)
+            try:
+                sess.page.close()
+            except Exception:
+                pass
+            sess.context.close()
+            if video is not None:
+                video_path = Path(video.path())
+            else:
+                candidates = sorted(sess.temp_dir.glob("*.webm"))
+                if candidates:
+                    video_path = candidates[0]
+
+            if video_path is None or not video_path.exists():
+                raise CaptureSessionError("Arquivo de vídeo .webm não foi gerado pelo Playwright.")
+
+            video_bytes = video_path.read_bytes()
+        finally:
+            try:
+                sess.browser.close()
+            except Exception:
+                pass
+            try:
+                sess.playwright.stop()
+            except Exception:
+                pass
+            shutil.rmtree(sess.temp_dir, ignore_errors=True)
+
+        now = datetime.now(timezone.utc)
+        digest = hashlib.sha256(video_bytes).hexdigest()
+        filename = f"navegacao_{record_id}.webm"
+        storage_key = f"{org_id}/{record_id}/{filename}"
+        self._storage.upload(storage_key, video_bytes, "video/webm")
+
+        return CaptureArtifactResult(
+            tipo="VIDEO",
+            nome_arquivo=filename,
+            tamanho_bytes=len(video_bytes),
+            sha256_hash=digest,
+            storage_key=storage_key,
+            captured_at=now,
+        )
+
+    def abort_session(self, record_id: str) -> None:
+        with self._lock:
+            sess = self._sessions.pop(record_id, None)
+        if sess is not None:
+            logger.info("Aborting Playwright capture session %s", record_id)
+            self._dispose_session(sess)
+
+    def close_all(self) -> None:
+        with self._lock:
+            sessions = list(self._sessions.values())
+            self._sessions.clear()
+        for sess in sessions:
+            self._dispose_session(sess)
+
+
+def build_capture_engine_from_env(storage: IArtifactStorage) -> ICaptureEngine:
+    mode = (os.getenv("CAPTURE_ENGINE_MODE") or "playwright").strip().lower()
+    if mode == "mock":
+        logger.info("CAPTURE_ENGINE_MODE=mock; using HeadlessCaptureEngine simulator.")
+        return HeadlessCaptureEngine(storage=storage)
+
+    max_sessions = int(os.getenv("MAX_CONCURRENT_SESSIONS", "2"))
+    session_ttl = int(os.getenv("SESSION_TTL_SECONDS", "600"))
+    logger.info(
+        "CAPTURE_ENGINE_MODE=playwright; using PlaywrightCaptureEngine (max_sessions=%d, ttl=%ds)",
+        max_sessions,
+        session_ttl,
+    )
+    return PlaywrightCaptureEngine(
+        storage=storage,
+        max_concurrent_sessions=max_sessions,
+        session_ttl_seconds=session_ttl,
+    )

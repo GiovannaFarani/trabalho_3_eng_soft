@@ -7,7 +7,8 @@ import pika
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, HttpUrl
 
-from app.capture.engine import HeadlessCaptureEngine, ICaptureEngine
+from app.capture.engine import CaptureSessionError, HeadlessCaptureEngine, ICaptureEngine
+from app.capture.url_guard import UnsafeCaptureUrlError, validate_capture_url
 
 router = APIRouter(prefix="/api/capture", tags=["Capture Engine"])
 
@@ -17,7 +18,10 @@ class StartCaptureRequest(BaseModel):
     url_alvo: HttpUrl
 
 
-def get_capture_engine() -> ICaptureEngine:
+def get_capture_engine(request: Request) -> ICaptureEngine:
+    engine = getattr(request.app.state, "capture_engine", None)
+    if engine is not None:
+        return engine
     return HeadlessCaptureEngine()
 
 
@@ -50,9 +54,18 @@ def _get_router_and_user(request: Request):
 
 
 @router.post("/start", status_code=status.HTTP_201_CREATED)
-def start_capture(body: StartCaptureRequest, request: Request):
+def start_capture(
+    body: StartCaptureRequest,
+    request: Request,
+    engine: ICaptureEngine = Depends(get_capture_engine),
+):
     """REQ 08: Inicia sessão de captura reservando 1 crédito com lock transacional (ADR-012/018)."""
     db_router, user = _get_router_and_user(request)
+    try:
+        target_url = validate_capture_url(str(body.url_alvo))
+    except UnsafeCaptureUrlError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
     org_id = user["org_id"]
     actor_id = user["sub"]
     cid = getattr(request.state, "correlation_id", str(uuid.uuid4()))
@@ -97,12 +110,29 @@ def start_capture(body: StartCaptureRequest, request: Request):
                 org_id,
                 actor_id,
                 body.titulo,
-                str(body.url_alvo),
+                target_url,
                 now,
                 "Sessão de captura iniciada • 1 crédito reservado",
                 cid,
             ),
         )
+
+    try:
+        engine.start_session(record_id, org_id, target_url)
+    except Exception as exc:
+        # Transação compensatória de estorno se o navegador headless falhar ao abrir (ADR-012)
+        with db.transaction(organization_id=org_id) as cur:
+            cur.execute("UPDATE credit_wallets SET saldo = saldo + 1 WHERE organization_id = %s", (org_id,))
+            cur.execute(
+                "INSERT INTO credit_ledger (organization_id, actor_user_id, delta, tipo, reference_id) VALUES (%s, %s, 1, 'ESTORNO', %s)",
+                (org_id, actor_id, record_id),
+            )
+            cur.execute(
+                "UPDATE records SET status = 'FALHA', detalhes_resumo = 'Falha ao iniciar navegador • 1 crédito devolvido' WHERE id = %s",
+                (record_id,),
+            )
+        status_code = status.HTTP_503_SERVICE_UNAVAILABLE if isinstance(exc, CaptureSessionError) else 500
+        raise HTTPException(status_code=status_code, detail=f"Falha ao iniciar sessão de captura; crédito estornado. ({exc})") from exc
 
     return {"record_id": record_id, "status": "INICIADO", "correlation_id": cid}
 
@@ -203,6 +233,7 @@ def finish_video(
     except HTTPException:
         raise
     except Exception as exc:
+        engine.abort_session(record_id)
         # Transação compensatória de estorno (ADR-012)
         with db.transaction(organization_id=org_id) as cur:
             cur.execute("UPDATE credit_wallets SET saldo = saldo + 1 WHERE organization_id = %s", (org_id,))

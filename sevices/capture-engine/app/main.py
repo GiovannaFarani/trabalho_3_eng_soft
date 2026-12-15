@@ -1,3 +1,4 @@
+import logging
 import os
 import uuid
 import jwt
@@ -11,14 +12,29 @@ from app.db import Database, TenantConnectionRouter
 
 load_dotenv()
 
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+logger = logging.getLogger("capture-engine")
+
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Veridt - Capture Engine Service", version="1.0.0")
 
-    primary_db = Database(os.getenv("DATABASE_URL", "postgresql://veridt:veridt_password@localhost:5432/veridt_db"))
-    dedicated_db = Database(
-        os.getenv("DEDICATED_DATABASE_URL", "postgresql://veridt:veridt_password@localhost:5433/veridt_dedicated")
+    primary_dsn = (os.getenv("DATABASE_URL") or "").strip() or (
+        "postgresql://veridt:veridt_password@localhost:5432/veridt_db"
     )
+    dedicated_dsn = (os.getenv("DEDICATED_DATABASE_URL") or "").strip()
+
+    logger.info("Initializing primary database connection pool...")
+    primary_db = Database(primary_dsn)
+    if dedicated_dsn:
+        logger.info("Initializing dedicated database connection pool...")
+        dedicated_db = Database(dedicated_dsn)
+    else:
+        logger.info("DEDICATED_DATABASE_URL not set; falling back to primary database pool.")
+        dedicated_db = primary_db
     app.state.db_router = TenantConnectionRouter(primary_db, dedicated_db)
 
     origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
@@ -68,3 +84,11 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("PORT", "3003"))
+    logger.info("Starting capture-engine on 0.0.0.0:%s", port)
+    uvicorn.run(app, host="0.0.0.0", port=port)

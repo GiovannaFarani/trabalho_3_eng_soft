@@ -80,6 +80,15 @@
 		void loadDetails(recordId);
 	});
 
+	$effect(() => {
+		if (!recordId || !record || record.status !== 'PROCESSANDO') return;
+		const id = recordId;
+		const intervalId = setInterval(() => {
+			void loadDetails(id);
+		}, 5000);
+		return () => clearInterval(intervalId);
+	});
+
 	function triggerBlobDownload(blob: Blob, filename: string) {
 		if (typeof window === 'undefined' || typeof document === 'undefined') return;
 		const url = URL.createObjectURL(blob);
@@ -92,13 +101,30 @@
 		URL.revokeObjectURL(url);
 	}
 
+	async function handleDownloadBlobOrPresigned(blob: Blob, fallbackFilename: string) {
+		if (blob.type.includes('application/json') || blob.size < 4096) {
+			try {
+				const text = await blob.text();
+				const parsed = JSON.parse(text) as { download_url?: string; filename?: string };
+				const safeUrl = toSafeHttpUrl(parsed.download_url);
+				if (safeUrl && typeof window !== 'undefined') {
+					window.open(safeUrl, '_blank', 'noopener,noreferrer');
+					return;
+				}
+			} catch {
+				// Not JSON — proceed with direct blob download
+			}
+		}
+		triggerBlobDownload(blob, fallbackFilename);
+	}
+
 	async function handleDownloadReport() {
 		if (!recordId || isDownloadingReport) return;
 		exportError = null;
 		isDownloadingReport = true;
 		try {
 			const response = await recordExportClient.downloadReport(recordId);
-			triggerBlobDownload(
+			await handleDownloadBlobOrPresigned(
 				response.data.blob,
 				response.data.filename ?? `relatorio_${recordId}.pdf`
 			);
@@ -118,7 +144,7 @@
 		isDownloadingZip = true;
 		try {
 			const response = await recordExportClient.downloadZip(recordId);
-			triggerBlobDownload(
+			await handleDownloadBlobOrPresigned(
 				response.data.blob,
 				response.data.filename ?? record?.archiveFilename ?? `veridt_evidencia_${recordId}.zip`
 			);
